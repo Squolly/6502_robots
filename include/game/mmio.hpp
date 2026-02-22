@@ -1,0 +1,73 @@
+#pragma once
+
+#include <cstdint>
+
+namespace game::mmio {
+
+constexpr uint16_t kBase = 0xFF00;
+constexpr uint16_t kEnd = 0xFFFF;
+
+namespace reg {
+constexpr uint16_t kMoveDirection = 0x00; // 0:none 1:up 2:right 3:down 4:left
+constexpr uint16_t kCommand = 0x01;       // bit0:move bit1:grab bit2:drop (one-shot, cleared by world)
+constexpr uint16_t kStatus = 0x02;        // status/result flags set by world
+constexpr uint16_t kPosXLo = 0x10;
+constexpr uint16_t kPosXHi = 0x11;
+constexpr uint16_t kPosYLo = 0x12;
+constexpr uint16_t kPosYHi = 0x13;
+constexpr uint16_t kCarrying = 0x14;      // 0/1
+constexpr uint16_t kItemHere = 0x15;      // 0/1 placeholder sensor
+constexpr uint16_t kTimerMs0 = 0x20;      // 32-bit timer, little-endian byte 0 (LSB)
+constexpr uint16_t kTimerMs1 = 0x21;      // byte 1
+constexpr uint16_t kTimerMs2 = 0x22;      // byte 2
+constexpr uint16_t kTimerMs3 = 0x23;      // byte 3 (MSB)
+constexpr uint16_t kRand0 = 0x24;         // random byte, refreshed every CPU instruction
+constexpr uint16_t kRand1 = 0x25;         // random byte, refreshed every CPU instruction
+constexpr uint16_t kScanControl = 0x30;       // bit0: start scan (one-shot)
+constexpr uint16_t kScanStatus = 0x31;        // bit0: busy, bit1: ready
+constexpr uint16_t kScanRange = 0x32;         // side length (default 7, clamp 1..16)
+constexpr uint16_t kScanLatencyInstr = 0x33;  // scan delay in CPU instructions (default 10)
+constexpr uint16_t kScanRemainLo = 0x34;      // remaining instruction countdown, low byte
+constexpr uint16_t kScanRemainHi = 0x35;      // remaining instruction countdown, high byte
+
+} // namespace reg
+
+enum Direction : uint8_t {
+    DirNone = 0,
+    DirUp = 1,
+    DirRight = 2,
+    DirDown = 3,
+    DirLeft = 4
+};
+
+enum CommandBits : uint8_t {
+    CmdMove = 1u << 0,
+    CmdGrab = 1u << 1,
+    CmdDrop = 1u << 2
+};
+
+enum ScanControlBits : uint8_t {
+    ScanStart = 1u << 0
+};
+
+enum ScanStatusBits : uint8_t {
+    ScanBusy = 1u << 0,
+    ScanReady = 1u << 1
+};
+
+enum EntityId : uint8_t {
+    EntityRobot = 1,
+    EntityItem = 2,
+    EntityWall = 3
+};
+// Scanner result entry format in page 0xFE:
+// [id][rel_x][rel_y][param]
+// - EntityRobot: param = robot id
+// - EntityItem:  param = item value
+// - EntityWall:  param = 1 (current env_object: wall)
+
+constexpr uint16_t addr(uint16_t offset) noexcept {
+    return static_cast<uint16_t>(kBase + offset);
+}
+
+} // namespace game::mmio

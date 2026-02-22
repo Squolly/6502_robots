@@ -1,0 +1,101 @@
+* {
+  box-sizing: border-box;
+  font-family: Inter, Segoe UI, Arial, sans-serif;
+}
+
+body {
+  margin: 0;
+  background: rgb(16 18 26);
+  color: rgb(230 234 246);
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: 1fr 420px;
+  gap: 16px;
+  padding: 16px;
+}
+
+.left,
+.right {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.card {
+  border: 1px solid rgb(56 63 82);
+  background: rgb(22 25 36);
+  padding: 10px;
+  border-radius: 8px;
+}
+
+.controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+input,
+button {
+  width: 100%;
+  margin-top: 6px;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid rgb(82 91 116);
+  background: rgb(28 32 47);
+  color: rgb(230 234 246);
+}
+
+.error {
+  color: rgb(255 110 110);
+}
+
+.status {
+  margin: 0;
+  color: rgb(174 182 205);
+}
+
+.robots {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.robotBtn {
+  text-align: left;
+}
+
+.debugGrid {
+  display: grid;
+  grid-template-columns: repeat(4, 56px);
+  gap: 6px;
+  margin: 6px 0 10px;
+}
+
+.debugCell {
+  min-width: 56px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgb(82 91 116);
+  border-radius: 4px;
+  background: rgb(28 32 47);
+  color: rgb(230 234 246);
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 13px;
+}
+
+canvas {
+  border: 1px solid rgb(70 76 98);
+}
+
+.worldCanvas {
+  width: min(100%, calc(70vh * 1.5));
+  height: auto;
+  aspect-ratio: 3 / 2;
+  max-height: 70vh;
+}

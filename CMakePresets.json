@@ -1,0 +1,23 @@
+{
+    "version": 6,
+    "configurePresets": [
+      {
+        "name": "ucrt64-debug",
+        "displayName": "UCRT64 Debug (Ninja)",
+        "generator": "Ninja",
+        "binaryDir": "${sourceDir}/build/ucrt64-debug",
+        "cacheVariables": {
+          "CMAKE_BUILD_TYPE": "Debug",
+          "CMAKE_C_COMPILER": "E:/MSYS2/ucrt64/bin/gcc.exe",
+          "CMAKE_CXX_COMPILER": "E:/MSYS2/ucrt64/bin/g++.exe",
+          "CMAKE_MAKE_PROGRAM": "E:/MSYS2/ucrt64/bin/ninja.exe"
+        }
+      }
+    ],
+    "buildPresets": [
+      {
+        "name": "ucrt64-debug",
+        "configurePreset": "ucrt64-debug"
+      }
+    ]
+  }

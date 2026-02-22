@@ -1,0 +1,731 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+
+type RobotSnap = {
+  user_id: string;
+  player_name?: string;
+  robot_id: number;
+  x: number;
+  y: number;
+  carrying: boolean;
+  status: number;
+  scan_busy: boolean;
+  scan_side?: number;
+  score?: number;
+  pc: number;
+  a: number;
+  xreg: number;
+  yreg: number;
+  p: number;
+  s: number;
+  display_name?: string;
+  color_hex?: string;
+  status_history?: Array<{
+    ts_ms: number;
+    type: string;
+    status: number;
+    scan_busy: boolean;
+    carrying: boolean;
+  }>;
+};
+
+type Snapshot = {
+  world: { w: number; h: number };
+  items: Array<{ x: number; y: number }>;
+  robots: RobotSnap[];
+  cpu_hz: number;
+};
+
+type MemoryResp = {
+  ok: boolean;
+  robot_id: number;
+  memory: number[];
+  trail: number[];
+};
+
+type MyRobotMeta = {
+  userId: number;
+  username: string;
+  displayName: string;
+  colorHex: string;
+  score: number;
+  lastUploadStatus: string;
+  lastUploadAt: string | null;
+};
+
+type HighscoreEntry = {
+  userId: number;
+  username: string;
+  displayName: string;
+  score: number;
+};
+
+function debugWindowValues(memory: number[] | null | undefined): number[] {
+  if (!memory || memory.length < 0xFF50) {
+    return [];
+  }
+  const values: number[] = [];
+  for (let addr = 0xFF40; addr <= 0xFF4F; addr += 1) {
+    values.push(memory[addr] ?? 0);
+  }
+  return values;
+}
+
+function jet(value: number): string {
+  const x = value / 255;
+  const clamp = (v: number) => Math.max(0, Math.min(1, v));
+  const r = clamp(1.5 - Math.abs(4 * x - 3));
+  const g = clamp(1.5 - Math.abs(4 * x - 2));
+  const b = clamp(1.5 - Math.abs(4 * x - 1));
+  return `rgb(${Math.floor(r * 255)} ${Math.floor(g * 255)} ${Math.floor(b * 255)})`;
+}
+
+export function App() {
+  const maxWorldZoom = 20;
+  const scanOverlayLingerMs = 700;
+  const fallbackSnapshot = useMemo<Snapshot>(
+    () => ({ world: { w: 256, h: 256 }, items: [], robots: [], cpu_hz: 0 }),
+    []
+  );
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [currentUserId, setCurrentUserId] = useState<number | null>(null);
+  const [loggedIn, setLoggedIn] = useState(false);
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [apiReachable, setApiReachable] = useState(true);
+  const [activeRobotId, setActiveRobotId] = useState<number | null>(null);
+  const [hoveredRobotId, setHoveredRobotId] = useState<number | null>(null);
+  const [followActive, setFollowActive] = useState(false);
+  const [worldZoom, setWorldZoom] = useState(1);
+  const [cameraPan, setCameraPan] = useState({ x: 0, y: 0 });
+  const [memory, setMemory] = useState<MemoryResp | null>(null);
+  const [myMeta, setMyMeta] = useState<MyRobotMeta | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editColor, setEditColor] = useState("#78befa");
+  const [error, setError] = useState<string>("");
+  const [highscores, setHighscores] = useState<HighscoreEntry[]>([]);
+  const worldRef = useRef<HTMLCanvasElement | null>(null);
+  const dragRef = useRef<{ dragging: boolean; moved: boolean }>({ dragging: false, moved: false });
+
+  async function refreshMyRobotMeta(): Promise<void> {
+    const res = await fetch("/api/robot/me");
+    if (!res.ok) {
+      return;
+    }
+    const data = (await res.json()) as { ok: boolean } & MyRobotMeta;
+    if (!data.ok) {
+      return;
+    }
+    setMyMeta(data);
+    setEditName(data.displayName);
+    setEditColor(data.colorHex);
+    if (currentUserId == null) {
+      setCurrentUserId(data.userId);
+    }
+  }
+
+  async function refreshHighscores(): Promise<void> {
+    const res = await fetch("/api/highscores?limit=20");
+    if (!res.ok) {
+      return;
+    }
+    const data = (await res.json()) as { ok: boolean; highscores?: HighscoreEntry[] };
+    if (!data.ok || !Array.isArray(data.highscores)) {
+      return;
+    }
+    setHighscores(data.highscores);
+  }
+
+  useEffect(() => {
+    const ws = new WebSocket(`ws://${window.location.host}/ws`);
+    ws.onopen = () => setWsConnected(true);
+    ws.onmessage = (ev) => {
+      const next = JSON.parse(ev.data) as Snapshot;
+      setSnapshot(next);
+    };
+    ws.onerror = () => setWsConnected(false);
+    ws.onclose = () => setWsConnected(false);
+    return () => ws.close();
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      void fetch("/api/snapshot")
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error("snapshot unavailable"))))
+        .then((snap: Snapshot) => {
+          setApiReachable(true);
+          setSnapshot(snap);
+        })
+        .catch(() => {
+          setApiReachable(false);
+        });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    void refreshHighscores();
+    const timer = window.setInterval(() => {
+      void refreshHighscores();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (activeRobotId == null) {
+      setMemory(null);
+      return;
+    }
+
+    const refreshMemory = () => {
+      void fetch(`/api/memory/${activeRobotId}`)
+        .then((r) => r.json())
+        .then((m: MemoryResp) => setMemory(m))
+        .catch(() => {});
+    };
+
+    refreshMemory();
+    const timer = window.setInterval(refreshMemory, 150);
+    return () => window.clearInterval(timer);
+  }, [activeRobotId]);
+
+  useEffect(() => {
+    if (!loggedIn) {
+      return;
+    }
+    void refreshMyRobotMeta();
+  }, [loggedIn]);
+
+  const worldCanvasSize = useMemo(() => ({ w: 960, h: 640 }), []);
+
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      const panStep = 40;
+      if (ev.key === "+" || ev.key === "=") {
+        setWorldZoom((z) => Math.min(maxWorldZoom, z * 1.15));
+      } else if (ev.key === "-") {
+        setWorldZoom((z) => Math.max(0.3, z / 1.15));
+      } else if ((ev.key === "f" || ev.key === "F") && activeRobotId != null) {
+        setFollowActive((f) => !f);
+      } else if (ev.key === "a" || ev.key === "A" || ev.key === "ArrowLeft") {
+        setFollowActive(false);
+        setCameraPan((p) => ({ x: p.x + panStep, y: p.y }));
+      } else if (ev.key === "d" || ev.key === "D" || ev.key === "ArrowRight") {
+        setFollowActive(false);
+        setCameraPan((p) => ({ x: p.x - panStep, y: p.y }));
+      } else if (ev.key === "w" || ev.key === "W" || ev.key === "ArrowUp") {
+        setFollowActive(false);
+        setCameraPan((p) => ({ x: p.x, y: p.y + panStep }));
+      } else if (ev.key === "s" || ev.key === "S" || ev.key === "ArrowDown") {
+        setFollowActive(false);
+        setCameraPan((p) => ({ x: p.x, y: p.y - panStep }));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [activeRobotId]);
+
+  useEffect(() => {
+    const canvas = worldRef.current;
+    const snap = snapshot ?? fallbackSnapshot;
+    if (!canvas) {
+      return;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      return;
+    }
+    const fitTile = Math.floor(Math.min(worldCanvasSize.w / snap.world.w, worldCanvasSize.h / snap.world.h));
+    const tile = Math.max(4, Math.floor(fitTile * worldZoom));
+    const worldPxW = snap.world.w * tile;
+    const worldPxH = snap.world.h * tile;
+
+    let offsetX = cameraPan.x;
+    let offsetY = cameraPan.y;
+    if (followActive && activeRobotId != null) {
+      const followed = snap.robots.find((r) => r.robot_id === activeRobotId);
+      if (followed) {
+        offsetX = worldCanvasSize.w * 0.5 - (followed.x * tile + tile / 2);
+        offsetY = worldCanvasSize.h * 0.5 - (followed.y * tile + tile / 2);
+      }
+    }
+    if (worldPxW <= worldCanvasSize.w) {
+      offsetX = (worldCanvasSize.w - worldPxW) / 2;
+    } else {
+      offsetX = Math.min(0, Math.max(worldCanvasSize.w - worldPxW, offsetX));
+    }
+    if (worldPxH <= worldCanvasSize.h) {
+      offsetY = (worldCanvasSize.h - worldPxH) / 2;
+    } else {
+      offsetY = Math.min(0, Math.max(worldCanvasSize.h - worldPxH, offsetY));
+    }
+    if (!followActive) {
+      setCameraPan((prev) => {
+        if (Math.abs(prev.x - offsetX) < 0.001 && Math.abs(prev.y - offsetY) < 0.001) {
+          return prev;
+        }
+        return { x: offsetX, y: offsetY };
+      });
+    }
+    ctx.fillStyle = "rgb(16 18 26)";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = "rgb(36 44 58)";
+    for (let y = 0; y < snap.world.h; y += 1) {
+      for (let x = 0; x < snap.world.w; x += 1) {
+        if (y === 0 && x < 5) {
+          ctx.fillStyle = "rgba(70 210 120 / 0.25)";
+          ctx.fillRect(offsetX + x * tile, offsetY + y * tile, tile, tile);
+        }
+        ctx.strokeRect(offsetX + x * tile, offsetY + y * tile, tile, tile);
+      }
+    }
+
+    ctx.fillStyle = "rgb(245 206 78)";
+    for (const item of snap.items) {
+      ctx.beginPath();
+      ctx.arc(offsetX + item.x * tile + tile / 2, offsetY + item.y * tile + tile / 2, Math.max(2, tile / 5), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const nowMs = Date.now();
+    const shouldShowScanOverlay = (robot: RobotSnap): boolean => {
+      if (robot.scan_busy) {
+        return true;
+      }
+      const history = robot.status_history;
+      if (!history || history.length === 0) {
+        return false;
+      }
+      for (let i = history.length - 1; i >= 0; i -= 1) {
+        const ev = history[i];
+        if (ev.type === "scan_end" || ev.type === "scan_start") {
+          return nowMs - ev.ts_ms <= scanOverlayLingerMs;
+        }
+      }
+      return false;
+    };
+    const robotUiStatus = (robot: RobotSnap): string => {
+      if (robot.scan_busy) {
+        return "scanning";
+      }
+      const history = robot.status_history;
+      if (history && history.length > 0) {
+        for (let i = history.length - 1; i >= 0; i -= 1) {
+          const ev = history[i];
+          if (ev.type === "scan_end") {
+            const age = nowMs - ev.ts_ms;
+            if (age >= 0 && age <= scanOverlayLingerMs) {
+              return `scan done ${Math.max(0, Math.ceil((scanOverlayLingerMs - age) / 100) / 10)}s`;
+            }
+            break;
+          }
+        }
+      }
+      if (robot.carrying) {
+        return "carrying";
+      }
+      return "idle";
+    };
+
+    for (const robot of snap.robots) {
+      const px = offsetX + robot.x * tile + 3;
+      const py = offsetY + robot.y * tile + 3;
+      const body = Math.max(4, tile - 6);
+      const base = robot.color_hex && /^#[0-9a-fA-F]{6}$/.test(robot.color_hex) ? robot.color_hex : "#78befa";
+      ctx.fillStyle = robot.robot_id === activeRobotId ? "#ffe678" : base;
+      ctx.fillRect(px, py, body, body);
+      if (robot.carrying) {
+        ctx.fillStyle = "rgb(255 225 120)";
+        ctx.beginPath();
+        ctx.arc(px + body - 4, py + 4, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (shouldShowScanOverlay(robot)) {
+        const side = Math.max(1, Math.min(16, robot.scan_side ?? 7));
+        const minOff = -Math.floor(side / 2);
+        ctx.fillStyle = "rgba(255 160 0 / 0.20)";
+        const sx = offsetX + (robot.x + minOff) * tile;
+        const sy = offsetY + (robot.y + minOff) * tile;
+        ctx.fillRect(sx, sy, tile * side, tile * side);
+      }
+      const label = robot.display_name?.trim().length ? robot.display_name : `R${robot.robot_id}`;
+      ctx.font = "12px Segoe UI";
+      const tw = ctx.measureText(label).width;
+      const tx = px + body * 0.5 - tw * 0.5;
+      const ty = py - 6;
+      ctx.fillStyle = "rgba(0 0 0 / 0.55)";
+      ctx.fillRect(tx - 4, ty - 11, tw + 8, 14);
+      ctx.fillStyle = "rgb(232 236 246)";
+      ctx.fillText(label, tx, ty);
+    }
+
+    if (hoveredRobotId != null) {
+      const hovered = snap.robots.find((r) => r.robot_id === hoveredRobotId);
+      if (hovered) {
+        const px = offsetX + hovered.x * tile + tile + 6;
+        const py = offsetY + hovered.y * tile - 4;
+        const title = hovered.display_name?.trim().length ? hovered.display_name : `R${hovered.robot_id}`;
+        const status = `status: ${robotUiStatus(hovered)}`;
+        ctx.font = "12px Segoe UI";
+        const w = Math.max(ctx.measureText(title).width, ctx.measureText(status).width) + 12;
+        const h = 30;
+        ctx.fillStyle = "rgba(12 14 22 / 0.9)";
+        ctx.fillRect(px, py, w, h);
+        ctx.strokeStyle = "rgba(120 130 160 / 0.8)";
+        ctx.strokeRect(px, py, w, h);
+        ctx.fillStyle = "rgb(236 240 250)";
+        ctx.fillText(title, px + 6, py + 12);
+        ctx.fillStyle = "rgb(184 191 214)";
+        ctx.fillText(status, px + 6, py + 25);
+      }
+    }
+  }, [
+    snapshot,
+    activeRobotId,
+    hoveredRobotId,
+    followActive,
+    cameraPan.x,
+    cameraPan.y,
+    worldZoom,
+    scanOverlayLingerMs,
+    worldCanvasSize.h,
+    worldCanvasSize.w,
+    fallbackSnapshot
+  ]);
+
+  async function login(): Promise<void> {
+    setError("");
+    const res = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username, password })
+    });
+    const data = (await res.json()) as { ok: boolean; error?: string; userId?: number };
+    if (!data.ok) {
+      setError(data.error ?? "login failed");
+      return;
+    }
+    if (typeof data.userId === "number") {
+      setCurrentUserId(data.userId);
+    }
+    setLoggedIn(true);
+  }
+
+  async function uploadProgram(kind: "asm" | "bin" | "c", file: File): Promise<void> {
+    setError("");
+    const form = new FormData();
+    form.append("file", file);
+    const res = await fetch(`/api/program/${kind}`, { method: "POST", body: form });
+    const data = (await res.json()) as { ok: boolean; error?: string; status?: string };
+    if (!data.ok) {
+      setError(data.status ?? data.error ?? "upload failed");
+      await refreshMyRobotMeta();
+      return;
+    }
+    setError("");
+    await refreshMyRobotMeta();
+  }
+
+  async function saveMyRobotMeta(): Promise<void> {
+    if (!loggedIn) {
+      return;
+    }
+    setError("");
+    const res = await fetch("/api/robot/me", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ displayName: editName, colorHex: editColor })
+    });
+    const data = (await res.json()) as { ok: boolean; error?: string };
+    if (!data.ok) {
+      setError(data.error ?? "failed to update robot metadata");
+      return;
+    }
+    await refreshMyRobotMeta();
+  }
+
+  const displaySnapshot = snapshot ?? fallbackSnapshot;
+  const selectedRobot =
+    activeRobotId == null ? null : displaySnapshot.robots.find((r) => r.robot_id === activeRobotId) ?? null;
+  const selectedUserName = selectedRobot?.player_name ?? null;
+
+  return (
+    <div className="layout">
+      <div className="left">
+        <h1>6502 ROBOTS (Browser)</h1>
+        <p className="status">{wsConnected ? "Live connection: ONLINE" : "Live connection: OFFLINE (showing fallback grid)"}</p>
+        {!apiReachable && <p className="error">Backend offline on port 8081. Start backend to enable live simulation data.</p>}
+        <div className="card controls">
+          <button onClick={() => setWorldZoom((z) => Math.min(maxWorldZoom, z * 1.15))}>Zoom in (+)</button>
+          <button onClick={() => setWorldZoom((z) => Math.max(0.3, z / 1.15))}>Zoom out (-)</button>
+          <button
+            onClick={() => {
+              setWorldZoom(1);
+              setCameraPan({ x: 0, y: 0 });
+            }}
+          >
+            Fit map to page
+          </button>
+          <button disabled={activeRobotId == null} onClick={() => setFollowActive((f) => !f)}>
+            {followActive ? "Stop follow bot (F)" : "Follow bot (F)"}
+          </button>
+        </div>
+        <p className="status">Pan: WASD / Arrow keys / mouse drag</p>
+        {error && <p className="error">{error}</p>}
+        <canvas
+          className="worldCanvas"
+          ref={worldRef}
+          width={worldCanvasSize.w}
+          height={worldCanvasSize.h}
+          onMouseDown={(e) => {
+            if (e.button !== 0 && e.button !== 1) {
+              return;
+            }
+            dragRef.current.dragging = true;
+            dragRef.current.moved = false;
+          }}
+          onMouseMove={(e) => {
+            const rect = (e.target as HTMLCanvasElement).getBoundingClientRect();
+            const scaleX = worldCanvasSize.w / rect.width;
+            const scaleY = worldCanvasSize.h / rect.height;
+            const dx = e.movementX * scaleX;
+            const dy = e.movementY * scaleY;
+            if (dragRef.current.dragging && !followActive && (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01)) {
+              dragRef.current.moved = true;
+              setCameraPan((p) => ({ x: p.x + dx, y: p.y + dy }));
+            }
+
+            const snap = snapshot ?? fallbackSnapshot;
+            const mx = ((e.clientX - rect.left) * worldCanvasSize.w) / rect.width;
+            const my = ((e.clientY - rect.top) * worldCanvasSize.h) / rect.height;
+            const fitTile = Math.floor(Math.min(worldCanvasSize.w / snap.world.w, worldCanvasSize.h / snap.world.h));
+            const tile = Math.max(4, Math.floor(fitTile * worldZoom));
+            const worldPxW = snap.world.w * tile;
+            const worldPxH = snap.world.h * tile;
+            const offsetX =
+              worldPxW <= worldCanvasSize.w ? (worldCanvasSize.w - worldPxW) / 2 : Math.min(0, Math.max(worldCanvasSize.w - worldPxW, cameraPan.x));
+            const offsetY =
+              worldPxH <= worldCanvasSize.h ? (worldCanvasSize.h - worldPxH) / 2 : Math.min(0, Math.max(worldCanvasSize.h - worldPxH, cameraPan.y));
+            const gx = Math.floor((mx - offsetX) / tile);
+            const gy = Math.floor((my - offsetY) / tile);
+            const robot = snap.robots.find((r) => r.x === gx && r.y === gy);
+            setHoveredRobotId(robot?.robot_id ?? null);
+          }}
+          onMouseUp={() => {
+            dragRef.current.dragging = false;
+          }}
+          onMouseLeave={() => {
+            dragRef.current.dragging = false;
+            setHoveredRobotId(null);
+          }}
+          onClick={(e) => {
+            if (dragRef.current.moved) {
+              dragRef.current.moved = false;
+              return;
+            }
+            const snap = snapshot ?? fallbackSnapshot;
+            const rect = (e.target as HTMLCanvasElement).getBoundingClientRect();
+            const mx = ((e.clientX - rect.left) * worldCanvasSize.w) / rect.width;
+            const my = ((e.clientY - rect.top) * worldCanvasSize.h) / rect.height;
+            const fitTile = Math.floor(Math.min(worldCanvasSize.w / snap.world.w, worldCanvasSize.h / snap.world.h));
+            const tile = Math.max(4, Math.floor(fitTile * worldZoom));
+            const worldPxW = snap.world.w * tile;
+            const worldPxH = snap.world.h * tile;
+            const offsetX =
+              worldPxW <= worldCanvasSize.w ? (worldCanvasSize.w - worldPxW) / 2 : Math.min(0, Math.max(worldCanvasSize.w - worldPxW, cameraPan.x));
+            const offsetY =
+              worldPxH <= worldCanvasSize.h ? (worldCanvasSize.h - worldPxH) / 2 : Math.min(0, Math.max(worldCanvasSize.h - worldPxH, cameraPan.y));
+            const gx = Math.floor((mx - offsetX) / tile);
+            const gy = Math.floor((my - offsetY) / tile);
+            const robot = snap.robots.find((r) => r.x === gx && r.y === gy);
+            setActiveRobotId(robot?.robot_id ?? null);
+          }}
+        />
+      </div>
+      <div className="right">
+        {!loggedIn && (
+          <div className="card">
+            <h2>Login / Register</h2>
+            <input placeholder="Username" value={username} onChange={(e) => setUsername(e.target.value)} />
+            <input
+              placeholder="Password"
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+            <button onClick={() => void login()}>Enter</button>
+          </div>
+        )}
+        {loggedIn && (
+          <div className="card">
+            <h2>My Robot</h2>
+            <label>
+              Name
+              <input value={editName} maxLength={32} onChange={(e) => setEditName(e.target.value)} />
+            </label>
+            <label>
+              Color
+              <input type="color" value={editColor} onChange={(e) => setEditColor(e.target.value)} />
+            </label>
+            <button onClick={() => void saveMyRobotMeta()}>Save name and color</button>
+            <p className="status">Score: {myMeta?.score ?? 0}</p>
+            <p className="status">
+              Upload status: {myMeta?.lastUploadStatus ?? "n/a"}
+              {myMeta?.lastUploadAt ? ` (${new Date(myMeta.lastUploadAt).toLocaleTimeString()})` : ""}
+            </p>
+          </div>
+        )}
+        {loggedIn && (
+          <div className="card">
+            <h2>Upload Program</h2>
+            <label>
+              ASM:
+              <input
+                type="file"
+                accept=".asm"
+                onClick={(e) => {
+                  e.currentTarget.value = "";
+                }}
+                onChange={(e) => {
+                  const f = e.currentTarget.files?.[0];
+                  e.currentTarget.value = "";
+                  if (f) {
+                    void uploadProgram("asm", f);
+                  }
+                }}
+              />
+            </label>
+            <label>
+              BIN:
+              <input
+                type="file"
+                accept=".bin"
+                onClick={(e) => {
+                  e.currentTarget.value = "";
+                }}
+                onChange={(e) => {
+                  const f = e.currentTarget.files?.[0];
+                  e.currentTarget.value = "";
+                  if (f) {
+                    void uploadProgram("bin", f);
+                  }
+                }}
+              />
+            </label>
+            <label>
+              C:
+              <input
+                type="file"
+                accept=".c"
+                onClick={(e) => {
+                  e.currentTarget.value = "";
+                }}
+                onChange={(e) => {
+                  const f = e.currentTarget.files?.[0];
+                  e.currentTarget.value = "";
+                  if (f) {
+                    void uploadProgram("c", f);
+                  }
+                }}
+              />
+            </label>
+          </div>
+        )}
+        <div className="card">
+          <h2>Robots</h2>
+          <p>CPU Hz: {displaySnapshot.cpu_hz?.toFixed(1) ?? "-"}</p>
+          <div className="robots">
+            {displaySnapshot.robots.map((r) => (
+              <button key={r.robot_id} className="robotBtn" onClick={() => setActiveRobotId(r.robot_id)}>
+                R{String(r.robot_id).padStart(2, "0")} {r.display_name ?? `Robot ${r.user_id}`} pos=({r.x},{r.y}) PC=
+                {r.pc.toString(16)} score={r.score ?? 0}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="card">
+          <h2>Highscores</h2>
+          <div className="robots">
+            {highscores.map((entry, idx) => (
+              <div key={`${entry.userId}-${idx}`} className="status">
+                #{idx + 1} {entry.displayName} ({entry.username}) - {entry.score}
+              </div>
+            ))}
+            {highscores.length === 0 && <p className="status">No scores yet.</p>}
+          </div>
+        </div>
+        <div className="card">
+          <h2>Selected Robot</h2>
+          {!selectedRobot && <p>No robot selected.</p>}
+          {selectedRobot && (
+            <>
+              <p>Name: {selectedRobot.display_name ?? `Robot ${selectedRobot.user_id}`}</p>
+              <p>Player: {selectedUserName ?? `user ${selectedRobot.user_id}`}</p>
+              <p>Score: {selectedRobot.score ?? 0}</p>
+              <p>
+                Position: ({selectedRobot.x}, {selectedRobot.y})
+              </p>
+              <p>
+                Status: {selectedRobot.scan_busy ? "scanning" : selectedRobot.carrying ? "carrying" : "idle"}
+              </p>
+              <p>Status events: {selectedRobot.status_history?.length ?? 0} / 32</p>
+            </>
+          )}
+        </div>
+        <div className="card">
+          <h2>Memory</h2>
+          {!memory?.ok && <p>Select a robot to view memory map.</p>}
+          {memory?.ok && (
+            <div>
+              <p className="status">Debug FF40-FF4F</p>
+              <div className="debugGrid">
+                {debugWindowValues(memory.memory).map((value, idx) => (
+                  <div
+                    key={idx}
+                    className="debugCell"
+                    title={`0x${(0xFF40 + idx).toString(16).toUpperCase()}`}
+                  >
+                    {value}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {memory?.ok && (
+            <canvas
+              width={256}
+              height={256}
+              ref={(node) => {
+                if (!node || !memory.ok) {
+                  return;
+                }
+                const c = node.getContext("2d");
+                if (!c) {
+                  return;
+                }
+                const img = c.createImageData(256, 256);
+                for (let i = 0; i < 65536; i += 1) {
+                  const color = jet(memory.memory[i] ?? 0);
+                  const m = color.match(/\d+/g);
+                  if (!m) {
+                    continue;
+                  }
+                  const r = Number(m[0]);
+                  const g = Number(m[1]);
+                  const b = Number(m[2]);
+                  const t = Math.max(0, Math.min(1, memory.trail[i] ?? 0));
+                  const idx = i * 4;
+                  img.data[idx + 0] = Math.floor(r + (255 - r) * t * 0.7);
+                  img.data[idx + 1] = Math.floor(g + (255 - g) * t * 0.7);
+                  img.data[idx + 2] = Math.floor(b + (255 - b) * t * 0.7);
+                  img.data[idx + 3] = 255;
+                }
+                c.putImageData(img, 0, 0);
+              }}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

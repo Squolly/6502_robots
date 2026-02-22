@@ -1,0 +1,18 @@
+{
+  "label": "Build (bash/UCRT64)",
+  "type": "shell",
+  "command": "cmake --build build/ucrt64-debug -j",
+  "options": {
+    "shell": {
+      "executable": "E:\\MSYS2\\usr\\bin\\bash.exe",
+      "args": ["--login", "-i", "-c"]
+    },
+    "env": {
+      "MSYSTEM": "UCRT64",
+      "CHERE_INVOKING": "1",
+      "MSYS2_PATH_TYPE": "inherit"
+    }
+  },
+  "problemMatcher": ["$gcc"],
+  "group": { "kind": "build", "isDefault": true }
+}

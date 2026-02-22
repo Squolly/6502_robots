@@ -1,0 +1,66 @@
+#pragma once
+
+#include <cstdint>
+#include <utility>
+#include <vector>
+
+#include "game/robot.hpp"
+
+namespace game {
+
+struct Item {
+    GridPos pos{};
+    bool carried = false;
+    uint8_t value = 1;
+};
+
+class World {
+  public:
+    World(int width, int height) noexcept;
+
+    void add_placeholder_items() noexcept;
+    void clear_items() noexcept;
+    void add_random_items(int count, const std::vector<Robot*>& robots, uint32_t& rng_state) noexcept;
+    void update(std::vector<Robot*>& robots) noexcept;
+    int target_item_count() const noexcept;
+
+    int width() const noexcept;
+    int height() const noexcept;
+    const std::vector<Item>& items() const noexcept;
+    bool scanner_busy(int robot_id) const noexcept;
+    int scanner_side(int robot_id) const noexcept;
+    int score_for_robot(int robot_id) const noexcept;
+    std::vector<std::pair<int, int>> all_scores() const noexcept;
+    void reset_scores() noexcept;
+
+  private:
+    struct ScanState {
+        bool busy = false;
+        int remaining_instr = 0;
+        int side = 7;
+    };
+
+    void ensure_scan_state(int robot_id) noexcept;
+    bool in_bounds(GridPos p) const noexcept;
+    bool has_robot_at(const std::vector<Robot*>& robots, GridPos p, int ignore_robot_id) const noexcept;
+    bool has_any_robot_at(const std::vector<Robot*>& robots, GridPos p, int ignore_robot_id) const noexcept;
+    int robot_id_at(const std::vector<Robot*>& robots, GridPos p, int ignore_robot_id) const noexcept;
+    bool try_move(Robot& robot, const std::vector<Robot*>& robots, uint8_t direction) noexcept;
+    Item* find_free_item_at(GridPos p) noexcept;
+    bool has_free_item_at(GridPos p) const noexcept;
+    std::vector<Item>::iterator find_carried_item() noexcept;
+    bool is_score_drop_zone(GridPos p) const noexcept;
+    void append_scan_entry(Robot& robot, uint8_t& count, uint16_t& ptr, uint8_t id, int dx, int dy, uint8_t param) noexcept;
+    void run_scan(Robot& robot, const std::vector<Robot*>& robots, int side) noexcept;
+
+    int width_ = 0;
+    int height_ = 0;
+    static constexpr int kFixedScanSide = 7;
+    static constexpr int kFixedScanLatencyInstr = 10;
+    std::vector<Item> items_;
+    std::vector<ScanState> scan_states_;
+    std::vector<int> robot_scores_;
+    uint32_t spawn_rng_ = 0x91E10DA5u;
+};
+
+} // namespace game

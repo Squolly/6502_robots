@@ -1,0 +1,448 @@
+#include "server/simulation_server.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <regex>
+#include <sstream>
+
+#include "game/program_loader.hpp"
+
+namespace server {
+
+namespace {
+
+uint64_t unix_time_ms_now() noexcept {
+    const auto now = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
+    return static_cast<uint64_t>(now.time_since_epoch().count());
+}
+
+} // namespace
+
+SimulationServer::SimulationServer(int world_w, int world_h, double cpu_hz, uint16_t default_load_addr) noexcept
+    : world_(world_w, world_h),
+      world_w_(world_w),
+      world_h_(world_h),
+      cpu_hz_(cpu_hz),
+      default_load_addr_(default_load_addr) {
+    world_.add_placeholder_items();
+}
+
+void SimulationServer::tick(double dt_seconds) noexcept {
+    std::lock_guard<std::mutex> lock(mu_);
+    const uint64_t ts_ms = unix_time_ms_now();
+    std::vector<game::Robot*> robots = active_robot_ptrs_unsafe();
+    if (robots.empty()) {
+        return;
+    }
+
+    std::vector<int> step_budget(robots.size(), 0);
+    int max_steps = 0;
+    for (size_t i = 0; i < robots.size(); ++i) {
+        step_budget[i] = robots[i]->prepare_frame(dt_seconds, cpu_hz_);
+        max_steps = std::max(max_steps, step_budget[i]);
+    }
+    if (max_steps <= 0) {
+        world_.update(robots);
+        capture_status_transitions_unsafe(ts_ms);
+        return;
+    }
+
+    for (int step_i = 0; step_i < max_steps; ++step_i) {
+        bool any_stepped = false;
+        for (size_t r = 0; r < robots.size(); ++r) {
+            if (step_budget[r] > 0) {
+                robots[r]->step_instruction();
+                --step_budget[r];
+                any_stepped = true;
+            }
+        }
+        if (any_stepped) {
+            world_.update(robots);
+            capture_status_transitions_unsafe(ts_ms);
+        }
+    }
+}
+
+void SimulationServer::set_cpu_hz(double value) noexcept {
+    std::lock_guard<std::mutex> lock(mu_);
+    cpu_hz_ = std::max(0.1, value);
+}
+
+double SimulationServer::cpu_hz() const noexcept {
+    std::lock_guard<std::mutex> lock(mu_);
+    return cpu_hz_;
+}
+
+game::GridPos SimulationServer::next_spawn() noexcept {
+    constexpr int kCols = 8;
+    const int idx = spawn_counter_++;
+    const int x = 2 + (idx % kCols) * 6;
+    const int y = 2 + (idx / kCols) * 5;
+    return game::GridPos{x, y};
+}
+
+std::vector<game::Robot*> SimulationServer::active_robot_ptrs_unsafe() noexcept {
+    std::vector<game::Robot*> refs;
+    refs.reserve(user_robots_.size());
+    for (UserRobot& entry : user_robots_) {
+        if (entry.robot) {
+            refs.push_back(entry.robot.get());
+        }
+    }
+    return refs;
+}
+
+bool SimulationServer::create_or_replace_robot_from_binary(
+    const std::string& user_id,
+    const std::string& binary_path,
+    uint16_t load_addr,
+    std::string& error
+) noexcept {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (user_id.empty()) {
+        error = "user_id must not be empty";
+        return false;
+    }
+
+    const game::ProgramLoadResult loaded = game::load_binary_program(binary_path);
+    if (!loaded.ok) {
+        error = loaded.error;
+        return false;
+    }
+
+    auto it = user_to_index_.find(user_id);
+    if (it == user_to_index_.end()) {
+        UserRobot entry{};
+        entry.user_id = user_id;
+        entry.robot_id = next_robot_id_++;
+        entry.spawn = next_spawn();
+        entry.program_bytes = loaded.bytes;
+        entry.load_addr = load_addr;
+        entry.robot = std::make_unique<game::Robot>(entry.robot_id, entry.spawn, loaded.bytes, load_addr);
+        entry.status_history.clear();
+        entry.history_initialized = false;
+        user_to_index_.emplace(user_id, user_robots_.size());
+        user_robots_.push_back(std::move(entry));
+        return true;
+    }
+
+    UserRobot& existing = user_robots_[it->second];
+    const game::GridPos spawn = existing.robot ? existing.robot->position() : existing.spawn;
+    existing.spawn = spawn;
+    existing.program_bytes = loaded.bytes;
+    existing.load_addr = load_addr;
+    existing.robot = std::make_unique<game::Robot>(existing.robot_id, spawn, loaded.bytes, load_addr);
+    existing.status_history.clear();
+    existing.history_initialized = false;
+    return true;
+}
+
+bool SimulationServer::remove_robot(const std::string& user_id, std::string& error) noexcept {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = user_to_index_.find(user_id);
+    if (it == user_to_index_.end()) {
+        error = "no robot for user";
+        return false;
+    }
+    UserRobot& existing = user_robots_[it->second];
+    existing.robot.reset();
+    return true;
+}
+
+bool SimulationServer::reset_simulation_keep_programs() noexcept {
+    std::lock_guard<std::mutex> lock(mu_);
+    world_ = game::World(world_w_, world_h_);
+    for (UserRobot& entry : user_robots_) {
+        if (entry.program_bytes.empty()) {
+            entry.robot.reset();
+            entry.status_history.clear();
+            entry.history_initialized = false;
+            continue;
+        }
+        entry.robot = std::make_unique<game::Robot>(entry.robot_id, entry.spawn, entry.program_bytes, entry.load_addr);
+        entry.status_history.clear();
+        entry.history_initialized = false;
+    }
+    std::vector<game::Robot*> robots = active_robot_ptrs_unsafe();
+    const int reset_item_count = std::max(1, (world_.width() * world_.height()) / 200);
+    world_.add_random_items(reset_item_count, robots, rng_state_);
+    return true;
+}
+
+bool SimulationServer::reset_scores() noexcept {
+    std::lock_guard<std::mutex> lock(mu_);
+    world_.reset_scores();
+    return true;
+}
+
+void SimulationServer::place_random_items(int count) noexcept {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (count <= 0) {
+        return;
+    }
+    std::vector<game::Robot*> robots = active_robot_ptrs_unsafe();
+    world_.add_random_items(count, robots, rng_state_);
+}
+
+void SimulationServer::push_status_event_unsafe(UserRobot& entry, uint64_t ts_ms, const char* type) noexcept {
+    if (!entry.robot) {
+        return;
+    }
+    StatusEvent ev{};
+    ev.ts_ms = ts_ms;
+    ev.type = type;
+    ev.status = static_cast<int>(entry.robot->read_mmio(game::mmio::reg::kStatus));
+    ev.scan_busy = world_.scanner_busy(entry.robot->id());
+    ev.carrying = entry.robot->is_carrying();
+    entry.status_history.push_back(std::move(ev));
+    while (entry.status_history.size() > status_history_limit_) {
+        entry.status_history.pop_front();
+    }
+}
+
+void SimulationServer::capture_status_transitions_unsafe(uint64_t ts_ms) noexcept {
+    for (UserRobot& entry : user_robots_) {
+        if (!entry.robot) {
+            continue;
+        }
+        const bool scan_busy = world_.scanner_busy(entry.robot->id());
+        const bool carrying = entry.robot->is_carrying();
+        const int status = static_cast<int>(entry.robot->read_mmio(game::mmio::reg::kStatus));
+
+        if (!entry.history_initialized) {
+            entry.last_scan_busy = scan_busy;
+            entry.last_carrying = carrying;
+            entry.last_status = status;
+            entry.history_initialized = true;
+            push_status_event_unsafe(entry, ts_ms, "init");
+            continue;
+        }
+        if (entry.last_scan_busy != scan_busy) {
+            push_status_event_unsafe(entry, ts_ms, scan_busy ? "scan_start" : "scan_end");
+            entry.last_scan_busy = scan_busy;
+        }
+        if (entry.last_carrying != carrying) {
+            push_status_event_unsafe(entry, ts_ms, carrying ? "grab" : "drop");
+            entry.last_carrying = carrying;
+        }
+        if (entry.last_status != status) {
+            push_status_event_unsafe(entry, ts_ms, "status_change");
+            entry.last_status = status;
+        }
+    }
+}
+
+std::string SimulationServer::json_escape(const std::string& in) noexcept {
+    std::string out;
+    out.reserve(in.size() + 8);
+    for (char c : in) {
+        if (c == '\\' || c == '"') {
+            out.push_back('\\');
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
+std::string SimulationServer::parse_json_string(const std::string& input, const std::string& key) noexcept {
+    const std::regex re("\"" + key + "\"\\s*:\\s*\"([^\"]*)\"");
+    std::smatch m;
+    if (!std::regex_search(input, m, re) || m.size() < 2) {
+        return {};
+    }
+    return m[1].str();
+}
+
+int SimulationServer::parse_json_int(const std::string& input, const std::string& key, int fallback) noexcept {
+    const std::regex re("\"" + key + "\"\\s*:\\s*(-?\\d+)");
+    std::smatch m;
+    if (!std::regex_search(input, m, re) || m.size() < 2) {
+        return fallback;
+    }
+    try {
+        return std::stoi(m[1].str());
+    } catch (...) {
+        return fallback;
+    }
+}
+
+double SimulationServer::parse_json_double(const std::string& input, const std::string& key, double fallback) noexcept {
+    const std::regex re("\"" + key + "\"\\s*:\\s*(-?\\d+(\\.\\d+)?)");
+    std::smatch m;
+    if (!std::regex_search(input, m, re) || m.size() < 2) {
+        return fallback;
+    }
+    try {
+        return std::stod(m[1].str());
+    } catch (...) {
+        return fallback;
+    }
+}
+
+std::string SimulationServer::build_snapshot_json_unsafe() const noexcept {
+    std::ostringstream out;
+    out << "{\"ok\":true,\"cpu_hz\":" << cpu_hz_ << ",\"world\":{\"w\":" << world_.width() << ",\"h\":" << world_.height() << "},";
+    out << "\"items\":[";
+    bool first_item = true;
+    for (const game::Item& item : world_.items()) {
+        if (item.carried) {
+            continue;
+        }
+        if (!first_item) {
+            out << ",";
+        }
+        first_item = false;
+        out << "{\"x\":" << item.pos.x << ",\"y\":" << item.pos.y << "}";
+    }
+    out << "],\"robots\":[";
+
+    bool first = true;
+    for (const UserRobot& entry : user_robots_) {
+        if (!entry.robot) {
+            continue;
+        }
+        const game::Robot& robot = *entry.robot;
+        const auto& regs = robot.registers();
+        if (!first) {
+            out << ",";
+        }
+        first = false;
+        out << "{\"user_id\":\"" << json_escape(entry.user_id) << "\",\"robot_id\":" << entry.robot_id;
+        out << ",\"x\":" << robot.position().x << ",\"y\":" << robot.position().y;
+        out << ",\"carrying\":" << (robot.is_carrying() ? "true" : "false");
+        out << ",\"status\":" << static_cast<int>(robot.read_mmio(game::mmio::reg::kStatus));
+        out << ",\"scan_busy\":" << (world_.scanner_busy(robot.id()) ? "true" : "false");
+        out << ",\"scan_side\":" << world_.scanner_side(robot.id());
+        out << ",\"score\":" << world_.score_for_robot(robot.id());
+        out << ",\"pc\":" << regs.PC << ",\"a\":" << static_cast<int>(regs.A) << ",\"xreg\":" << static_cast<int>(regs.X)
+            << ",\"yreg\":" << static_cast<int>(regs.Y) << ",\"p\":" << static_cast<int>(regs.P) << ",\"s\":"
+            << static_cast<int>(regs.S);
+        out << ",\"status_history\":[";
+        bool first_ev = true;
+        for (const StatusEvent& ev : entry.status_history) {
+            if (!first_ev) {
+                out << ",";
+            }
+            first_ev = false;
+            out << "{\"ts_ms\":" << ev.ts_ms << ",\"type\":\"" << json_escape(ev.type) << "\"";
+            out << ",\"status\":" << ev.status;
+            out << ",\"scan_busy\":" << (ev.scan_busy ? "true" : "false");
+            out << ",\"carrying\":" << (ev.carrying ? "true" : "false") << "}";
+        }
+        out << "]}";
+    }
+
+    out << "]}";
+    return out.str();
+}
+
+std::string SimulationServer::build_memory_json_unsafe(int robot_id) const noexcept {
+    for (const UserRobot& entry : user_robots_) {
+        if (!entry.robot || entry.robot_id != robot_id) {
+            continue;
+        }
+        const game::Robot& robot = *entry.robot;
+        std::ostringstream out;
+        out << "{\"ok\":true,\"robot_id\":" << robot_id << ",\"memory\":[";
+        for (size_t i = 0; i < robot.bus().mem.size(); ++i) {
+            if (i != 0) {
+                out << ",";
+            }
+            out << static_cast<unsigned>(robot.bus().mem[i]);
+        }
+        out << "],\"trail\":[";
+        const auto& trail = robot.pc_trail();
+        for (size_t i = 0; i < trail.size(); ++i) {
+            if (i != 0) {
+                out << ",";
+            }
+            out << trail[i];
+        }
+        out << "]}";
+        return out.str();
+    }
+    return "{\"ok\":false,\"error\":\"robot not found\"}";
+}
+
+std::string SimulationServer::snapshot_json() const noexcept {
+    std::lock_guard<std::mutex> lock(mu_);
+    return build_snapshot_json_unsafe();
+}
+
+std::string SimulationServer::memory_json(int robot_id) const noexcept {
+    std::lock_guard<std::mutex> lock(mu_);
+    return build_memory_json_unsafe(robot_id);
+}
+
+std::string SimulationServer::handle_command_json(const std::string& request_line) noexcept {
+    const std::string cmd = parse_json_string(request_line, "cmd");
+    if (cmd.empty()) {
+        return "{\"ok\":false,\"error\":\"missing cmd\"}";
+    }
+
+    if (cmd == "snapshot") {
+        return snapshot_json();
+    }
+    if (cmd == "memory") {
+        const int robot_id = parse_json_int(request_line, "robot_id", -1);
+        return memory_json(robot_id);
+    }
+    if (cmd == "set_cpu_hz") {
+        const double hz = parse_json_double(request_line, "cpu_hz", cpu_hz());
+        set_cpu_hz(hz);
+        return "{\"ok\":true}";
+    }
+    if (cmd == "reset_simulation") {
+        reset_simulation_keep_programs();
+        return "{\"ok\":true}";
+    }
+    if (cmd == "reset_scores") {
+        reset_scores();
+        return "{\"ok\":true}";
+    }
+    if (cmd == "place_random_items") {
+        const int count = parse_json_int(request_line, "count", 10);
+        place_random_items(std::clamp(count, 1, 500));
+        return "{\"ok\":true}";
+    }
+    if (cmd == "set_status_history_limit") {
+        const int limit = parse_json_int(request_line, "limit", 32);
+        std::lock_guard<std::mutex> lock(mu_);
+        status_history_limit_ = static_cast<size_t>(std::clamp(limit, 1, 512));
+        for (UserRobot& entry : user_robots_) {
+            while (entry.status_history.size() > status_history_limit_) {
+                entry.status_history.pop_front();
+            }
+        }
+        return "{\"ok\":true}";
+    }
+    if (cmd == "replace_robot") {
+        const std::string user_id = parse_json_string(request_line, "user_id");
+        const std::string binary_path = parse_json_string(request_line, "binary_path");
+        const int load_addr = parse_json_int(request_line, "load_addr", static_cast<int>(default_load_addr_));
+        std::string err;
+        if (!create_or_replace_robot_from_binary(
+                user_id,
+                binary_path,
+                static_cast<uint16_t>(std::clamp(load_addr, 0, 0xFFFF)),
+                err
+            )) {
+            return "{\"ok\":false,\"error\":\"" + json_escape(err) + "\"}";
+        }
+        return "{\"ok\":true}";
+    }
+    if (cmd == "remove_robot") {
+        const std::string user_id = parse_json_string(request_line, "user_id");
+        std::string err;
+        if (!remove_robot(user_id, err)) {
+            return "{\"ok\":false,\"error\":\"" + json_escape(err) + "\"}";
+        }
+        return "{\"ok\":true}";
+    }
+
+    return "{\"ok\":false,\"error\":\"unknown cmd\"}";
+}
+
+} // namespace server
