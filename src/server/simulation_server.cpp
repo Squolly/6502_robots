@@ -4,6 +4,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <fstream>
 #include <regex>
 #include <sstream>
 
@@ -26,6 +27,7 @@ SimulationServer::SimulationServer(int world_w, int world_h, double cpu_hz, uint
       world_h_(world_h),
       cpu_hz_(cpu_hz),
       default_load_addr_(default_load_addr) {
+    scribble_render_mode_ = load_scribble_render_mode_from_config();
     world_.add_placeholder_items();
 }
 
@@ -255,6 +257,26 @@ std::string SimulationServer::parse_json_string(const std::string& input, const 
     return m[1].str();
 }
 
+std::string SimulationServer::load_scribble_render_mode_from_config() noexcept {
+    std::ifstream in("robots_config.json");
+    if (!in.is_open()) {
+        return "background";
+    }
+    std::ostringstream buf;
+    buf << in.rdbuf();
+    const std::string json = buf.str();
+    std::smatch m;
+    const std::regex mode_re("\"render_mode\"\\s*:\\s*\"([^\"]+)\"");
+    if (!std::regex_search(json, m, mode_re) || m.size() < 2) {
+        return "background";
+    }
+    const std::string mode = m[1].str();
+    if (mode == "text") {
+        return "text";
+    }
+    return "background";
+}
+
 int SimulationServer::parse_json_int(const std::string& input, const std::string& key, int fallback) noexcept {
     const std::regex re("\"" + key + "\"\\s*:\\s*(-?\\d+)");
     std::smatch m;
@@ -281,9 +303,39 @@ double SimulationServer::parse_json_double(const std::string& input, const std::
     }
 }
 
-std::string SimulationServer::build_snapshot_json_unsafe() const noexcept {
+std::string SimulationServer::build_snapshot_json_unsafe(bool include_scribbles_full, uint64_t scribble_since_revision) const noexcept {
     std::ostringstream out;
     out << "{\"ok\":true,\"cpu_hz\":" << cpu_hz_ << ",\"world\":{\"w\":" << world_.width() << ",\"h\":" << world_.height() << "},";
+    out << "\"scribble_render_mode\":\"" << json_escape(scribble_render_mode_) << "\",";
+    out << "\"scribble_revision\":" << world_.scribble_revision() << ",";
+    if (include_scribbles_full) {
+        out << "\"scribbles_full\":[";
+        const auto& scribbles = world_.scribbles();
+        for (size_t i = 0; i < scribbles.size(); ++i) {
+            if (i != 0) {
+                out << ",";
+            }
+            const game::ScribbleCell& cell = scribbles[i];
+            out << static_cast<int>(cell.ch) << "," << static_cast<int>(cell.r) << "," << static_cast<int>(cell.g) << ","
+                << static_cast<int>(cell.b);
+        }
+        out << "],";
+    }
+    out << "\"scribbles_delta\":[";
+    bool first_scribble = true;
+    const std::vector<game::ScribbleDelta> scribble_deltas = include_scribbles_full
+        ? std::vector<game::ScribbleDelta>{}
+        : world_.scribble_deltas_since(scribble_since_revision);
+    for (const game::ScribbleDelta& delta : scribble_deltas) {
+        if (!first_scribble) {
+            out << ",";
+        }
+        first_scribble = false;
+        out << "{\"x\":" << delta.x << ",\"y\":" << delta.y << ",\"ch\":" << static_cast<int>(delta.cell.ch);
+        out << ",\"r\":" << static_cast<int>(delta.cell.r) << ",\"g\":" << static_cast<int>(delta.cell.g)
+            << ",\"b\":" << static_cast<int>(delta.cell.b) << ",\"rev\":" << delta.revision << "}";
+    }
+    out << "],";
     out << "\"items\":[";
     bool first_item = true;
     for (const game::Item& item : world_.items()) {
@@ -366,9 +418,9 @@ std::string SimulationServer::build_memory_json_unsafe(int robot_id) const noexc
     return "{\"ok\":false,\"error\":\"robot not found\"}";
 }
 
-std::string SimulationServer::snapshot_json() const noexcept {
+std::string SimulationServer::snapshot_json(bool include_scribbles_full, uint64_t scribble_since_revision) const noexcept {
     std::lock_guard<std::mutex> lock(mu_);
-    return build_snapshot_json_unsafe();
+    return build_snapshot_json_unsafe(include_scribbles_full, scribble_since_revision);
 }
 
 std::string SimulationServer::memory_json(int robot_id) const noexcept {
@@ -383,7 +435,11 @@ std::string SimulationServer::handle_command_json(const std::string& request_lin
     }
 
     if (cmd == "snapshot") {
-        return snapshot_json();
+        const int scribbles_full_raw = parse_json_int(request_line, "scribbles_full", 1);
+        const bool include_scribbles_full = scribbles_full_raw != 0;
+        const int scribble_since_raw = parse_json_int(request_line, "scribble_since", 0);
+        const uint64_t scribble_since_revision = static_cast<uint64_t>(std::max(0, scribble_since_raw));
+        return snapshot_json(include_scribbles_full, scribble_since_revision);
     }
     if (cmd == "memory") {
         const int robot_id = parse_json_int(request_line, "robot_id", -1);

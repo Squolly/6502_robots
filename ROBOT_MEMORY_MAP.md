@@ -10,7 +10,7 @@ This document describes the robot control/status interface mapped into the last 
 | Address | Name | R/W | Description |
 |---|---|---|---|
 | `0xFF00` | `MOVE_DIRECTION` | R/W | Direction for next move command. Values: `0=none`, `1=up`, `2=right`, `3=down`, `4=left`. |
-| `0xFF01` | `COMMAND` | R/W | Command bits (one-shot): `bit0=move`, `bit1=grab`, `bit2=drop`. |
+| `0xFF01` | `COMMAND` | R/W | Command bits (one-shot): `bit0=move`, `bit1=grab`, `bit2=drop`, `bit3=write`. |
 | `0xFF02` | `STATUS` | R | Result flags set by world after command processing. |
 | `0xFF10` | `POS_X_LO` | R | Robot X position low byte. |
 | `0xFF11` | `POS_X_HI` | R | Robot X position high byte. |
@@ -30,6 +30,7 @@ This document describes the robot control/status interface mapped into the last 
 | `0xFF33` | `SCAN_LATENCY_INSTR` | R | Effective scan latency in CPU instructions. Fixed to `10` (writes ignored by world logic). |
 | `0xFF34` | `SCAN_REMAIN_LO` | R | Remaining scan latency countdown low byte. |
 | `0xFF35` | `SCAN_REMAIN_HI` | R | Remaining scan latency countdown high byte. |
+| `0xFF60 - 0xFF6F` | `SYS_ARG0..SYS_ARGF` | R/W | General syscall argument registers. |
 
 ## Command bits (`0xFF01`)
 
@@ -41,6 +42,13 @@ This document describes the robot control/status interface mapped into the last 
 - `bit2` (`0x04`) `DROP`
   - Attempts to drop carried item on current tile.
   - Special case: dropping on score zones `(0,0)..(4,0)` consumes the item and awards 1 point.
+- `bit3` (`0x08`) `WRITE`
+  - Writes a scribble to the world background layer at the robot's current tile.
+  - Uses syscall argument registers:
+    - `FF60` = ASCII character (`0..255`)
+    - `FF61` = red (`0..255`)
+    - `FF62` = green (`0..255`)
+    - `FF63` = blue (`0..255`)
 
 ## Status bits (`0xFF02`)
 
@@ -80,6 +88,7 @@ Commands are acknowledged and cleared by the world after processing:
 - Move command (`bit0`) is cleared after one attempted step.
 - `MOVE_DIRECTION` is reset to `0` after processing move.
 - Grab/drop bits are cleared after each attempt.
+- Write bit (`bit3`) is cleared after each write attempt.
 
 Typical robot program flow:
 
@@ -87,6 +96,16 @@ Typical robot program flow:
 2. Set command bit(s) in `0xFF01`
 3. Wait until relevant command bit clears in `0xFF01`
 4. Read `0xFF02` to determine success/failure
+
+## Background scribble layer
+
+- The world has a persistent background scribble layer.
+- Each map cell stores:
+  - one ASCII byte (`0..255`)
+  - one RGB color (`R`,`G`,`B`, each `0..255`)
+- A `WRITE` command overwrites the entire scribble payload at the robot's current tile.
+- Scribbles persist until overwritten or world reset.
+- Scanner (`0xFE00 - 0xFEFF`) ignores scribble layer content.
 
 ## Scanner result page (`0xFE00 - 0xFEFF`)
 

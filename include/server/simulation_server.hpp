@@ -32,7 +32,7 @@ class SimulationServer {
     bool reset_scores() noexcept;
     void place_random_items(int count) noexcept;
 
-    std::string snapshot_json() const noexcept;
+    std::string snapshot_json(bool include_scribbles_full = true, uint64_t scribble_since_revision = 0) const noexcept;
     std::string memory_json(int robot_id) const noexcept;
     std::string handle_command_json(const std::string& request_line) noexcept;
 
@@ -67,8 +67,9 @@ class SimulationServer {
     static double parse_json_double(const std::string& input, const std::string& key, double fallback) noexcept;
     void push_status_event_unsafe(UserRobot& entry, uint64_t ts_ms, const char* type) noexcept;
     void capture_status_transitions_unsafe(uint64_t ts_ms) noexcept;
-    std::string build_snapshot_json_unsafe() const noexcept;
+    std::string build_snapshot_json_unsafe(bool include_scribbles_full, uint64_t scribble_since_revision) const noexcept;
     std::string build_memory_json_unsafe(int robot_id) const noexcept;
+    static std::string load_scribble_render_mode_from_config() noexcept;
 
     mutable std::mutex mu_;
     game::World world_;
@@ -82,6 +83,7 @@ class SimulationServer {
     double cpu_hz_ = 5000.0;
     uint16_t default_load_addr_ = 0x8000;
     size_t status_history_limit_ = 32;
+    std::string scribble_render_mode_ = "background";
 };
 
 } // namespace server

@@ -33,7 +33,44 @@ type Snapshot = {
   items: Array<{ x: number; y: number }>;
   robots: RobotSnap[];
   cpu_hz: number;
+  scribble_render_mode?: "background" | "text";
+  scribble_revision?: number;
+  scribbles_full?: number[];
+  scribbles_delta?: Array<{ x: number; y: number; ch: number; r: number; g: number; b: number; rev: number }>;
 };
+
+function makeEmptyScribbleBuffer(world: { w: number; h: number }): number[] {
+  const size = Math.max(0, world.w * world.h * 4);
+  return new Array<number>(size).fill(0);
+}
+
+function mergeSnapshotWithScribbles(prev: Snapshot | null, next: Snapshot): Snapshot {
+  const width = next.world.w;
+  const height = next.world.h;
+  let full = Array.isArray(next.scribbles_full) ? [...next.scribbles_full] : null;
+  if (!full) {
+    if (prev && prev.world.w === width && prev.world.h === height && Array.isArray(prev.scribbles_full)) {
+      full = [...prev.scribbles_full];
+    } else {
+      full = makeEmptyScribbleBuffer(next.world);
+    }
+  }
+
+  if (Array.isArray(next.scribbles_delta) && next.scribbles_delta.length > 0) {
+    for (const delta of next.scribbles_delta) {
+      if (delta.x < 0 || delta.y < 0 || delta.x >= width || delta.y >= height) {
+        continue;
+      }
+      const idx = (delta.y * width + delta.x) * 4;
+      full[idx] = delta.ch & 0xff;
+      full[idx + 1] = delta.r & 0xff;
+      full[idx + 2] = delta.g & 0xff;
+      full[idx + 3] = delta.b & 0xff;
+    }
+  }
+
+  return { ...next, scribbles_full: full };
+}
 
 type MemoryResp = {
   ok: boolean;
@@ -83,7 +120,7 @@ export function App() {
   const maxWorldZoom = 20;
   const scanOverlayLingerMs = 700;
   const fallbackSnapshot = useMemo<Snapshot>(
-    () => ({ world: { w: 256, h: 256 }, items: [], robots: [], cpu_hz: 0 }),
+    () => ({ world: { w: 256, h: 256 }, items: [], robots: [], cpu_hz: 0, scribbles_full: makeEmptyScribbleBuffer({ w: 256, h: 256 }) }),
     []
   );
   const [username, setUsername] = useState("");
@@ -141,7 +178,7 @@ export function App() {
     ws.onopen = () => setWsConnected(true);
     ws.onmessage = (ev) => {
       const next = JSON.parse(ev.data) as Snapshot;
-      setSnapshot(next);
+      setSnapshot((prev) => mergeSnapshotWithScribbles(prev, next));
     };
     ws.onerror = () => setWsConnected(false);
     ws.onclose = () => setWsConnected(false);
@@ -154,7 +191,7 @@ export function App() {
         .then((r) => (r.ok ? r.json() : Promise.reject(new Error("snapshot unavailable"))))
         .then((snap: Snapshot) => {
           setApiReachable(true);
-          setSnapshot(snap);
+          setSnapshot((prev) => mergeSnapshotWithScribbles(prev, snap));
         })
         .catch(() => {
           setApiReachable(false);
@@ -278,6 +315,38 @@ export function App() {
         }
         ctx.strokeRect(offsetX + x * tile, offsetY + y * tile, tile, tile);
       }
+    }
+    const scribbles = snap.scribbles_full;
+    const scribbleRenderMode = snap.scribble_render_mode === "text" ? "text" : "background";
+    if (Array.isArray(scribbles) && scribbles.length >= snap.world.w * snap.world.h * 4) {
+      const fontPx = Math.max(8, Math.floor(tile * 0.75));
+      ctx.font = `${fontPx}px Consolas, monospace`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (let y = 0; y < snap.world.h; y += 1) {
+        for (let x = 0; x < snap.world.w; x += 1) {
+          const idx = (y * snap.world.w + x) * 4;
+          const ch = scribbles[idx] ?? 0;
+          const r = scribbles[idx + 1] ?? 0;
+          const g = scribbles[idx + 2] ?? 0;
+          const b = scribbles[idx + 3] ?? 0;
+          if (ch === 0 && r === 0 && g === 0 && b === 0) {
+            continue;
+          }
+          const px = offsetX + x * tile;
+          const py = offsetY + y * tile;
+          if (scribbleRenderMode === "background") {
+            ctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.35)`;
+            ctx.fillRect(px, py, tile, tile);
+          }
+          if (ch >= 32) {
+            ctx.fillStyle = scribbleRenderMode === "text" ? `rgb(${r} ${g} ${b})` : "rgb(245 247 252)";
+            ctx.fillText(String.fromCharCode(ch), px + tile / 2, py + tile / 2);
+          }
+        }
+      }
+      ctx.textAlign = "start";
+      ctx.textBaseline = "alphabetic";
     }
 
     ctx.fillStyle = "rgb(245 206 78)";

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -113,6 +114,22 @@ RuntimeOptions parse_options(int argc, char** argv) {
     }
 
     return opts;
+}
+
+std::string load_scribble_render_mode_from_config() {
+    std::ifstream in("robots_config.json");
+    if (!in.is_open()) {
+        return "background";
+    }
+    std::ostringstream buf;
+    buf << in.rdbuf();
+    const std::string json = buf.str();
+    const size_t key_pos = json.find("\"render_mode\"");
+    if (key_pos == std::string::npos) {
+        return "background";
+    }
+    const size_t text_pos = json.find("\"text\"", key_pos);
+    return text_pos == std::string::npos ? "background" : "text";
 }
 
 std::vector<uint8_t> load_or_fallback_program(
@@ -300,6 +317,7 @@ void draw_memory_map_view(
 int main(int argc, char** argv) {
     const RuntimeOptions opts = parse_options(argc, argv);
     double cpu_hz = opts.cpu_hz;
+    const std::string scribble_render_mode = load_scribble_render_mode_from_config();
 
     constexpr int world_w = 256;
     constexpr int world_h = 256;
@@ -460,6 +478,35 @@ int main(int argc, char** argv) {
                     DrawRectangle(px, py, tile_px, tile_px, {70, 210, 120, 65});
                 }
                 DrawRectangleLines(px, py, tile_px, tile_px, {36, 44, 58, 255});
+            }
+        }
+        const auto& scribbles = world.scribbles();
+        if (scribbles.size() >= static_cast<size_t>(world_w) * static_cast<size_t>(world_h)) {
+            const int font_size = std::max(8, static_cast<int>(std::round(tile_px * 0.7f)));
+            for (int y = 0; y < world_h; ++y) {
+                for (int x = 0; x < world_w; ++x) {
+                    const size_t idx = static_cast<size_t>(y) * static_cast<size_t>(world_w) + static_cast<size_t>(x);
+                    const game::ScribbleCell& cell = scribbles[idx];
+                    if (cell.ch == 0 && cell.r == 0 && cell.g == 0 && cell.b == 0) {
+                        continue;
+                    }
+                    const int px = world_view_x + static_cast<int>(camera_offset.x) + x * tile_px;
+                    const int py = world_view_y + static_cast<int>(camera_offset.y) + y * tile_px;
+                    if (scribble_render_mode != "text") {
+                        DrawRectangle(px, py, tile_px, tile_px, {cell.r, cell.g, cell.b, 85});
+                    }
+                    if (cell.ch >= 32 && cell.ch <= 126) {
+                        const char text[2] = {static_cast<char>(cell.ch), '\0'};
+                        const int tw = MeasureText(text, font_size);
+                        DrawText(
+                            text,
+                            px + (tile_px - tw) / 2,
+                            py + (tile_px - font_size) / 2,
+                            font_size,
+                            scribble_render_mode == "text" ? Color{cell.r, cell.g, cell.b, 255} : Color{242, 245, 252, 255}
+                        );
+                    }
+                }
             }
         }
 

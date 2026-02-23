@@ -11,6 +11,7 @@
 #define CMD_MOVE 1u
 #define CMD_GRAB 2u
 #define CMD_DROP 4u
+#define CMD_WRITE 8u
 
 typedef unsigned char u8; 
 typedef signed char s8; 
@@ -33,6 +34,8 @@ static volatile u8* const REG_SCAN_LATENCY = (u8*)0xFF33;
 static volatile u8* const REG_SCAN_TIMEOUT = (u8*)0xFF34;
 
 static volatile u8* const REG_DEBUG = (u8*)0xFF40;
+static volatile u8* const REG_ARG = (u8*)0xFF60;
+
 
 static u8 state; 
 
@@ -103,6 +106,7 @@ u8 last_y;
 u8 tmp_1; 
 u8 tmp_2; 
 u8 scan = 0; 
+u8 exit_x = 0; 
 
 // we currently do not know of an item 
 static void search_item(void) {
@@ -253,16 +257,47 @@ static void pickup_item(void) {
     while(!*REG_CARRYING) {} // wait for pickup
     state = STATE_BRINGBACK; 
     // random one of the four spots 
-    slot_no = *REG_RAND & 0x3; 
+    //slot_no = *REG_RAND & 0x3; 
 
 }
 
 static void bringback_item(void) {
+    u8 num_found; 
+    u8 i; 
+    u8 blocked[5] = {0, 0, 0, 0, 0}; 
+    u8 abs_x, abs_y; 
     // go to one of the top positions
     last_x = *REG_POS_X; 
     last_y = *REG_POS_Y; 
 
-    if(!step_toward_target(slot_no, 0)) {
+    if(last_x < 4 && last_y < 4) {
+        REG_DEBUG[8] = 1; 
+        // search free spot 
+        // 1. scan 
+        *REG_SCAN_CTRL = 1; 
+        while((*REG_SCAN_STATUS & 0x1) != 0) {}
+        num_found = *SCAN_FOUND; 
+        for(i=0; i<num_found; ++i) {
+            abs_x = SCAN_PAGE[i].rel_x + *REG_POS_X; 
+            abs_y = SCAN_PAGE[i].rel_y + *REG_POS_Y; 
+            if(SCAN_PAGE[i].id == ITEM_TYPE_ROBOT && abs_y == 0) {
+                if(blocked[abs_x] <= 5) {
+                    blocked[abs_x]++; 
+                }
+            }
+        }
+
+        // search for first free spot 
+        for(i=0; i<5; ++i) {
+            if(blocked[i] == 0) {
+                exit_x = i; 
+                REG_DEBUG[9] = exit_x; 
+                break; 
+            }
+        }
+    }
+    REG_DEBUG[8] = 0; 
+    if(!step_toward_target(exit_x, 0)) {
         // did we move? 
         if(last_x == *REG_POS_X && last_y == *REG_POS_Y) {
             stall++; 
@@ -316,7 +351,15 @@ static void bringback_item(void) {
 
 int main(void) {
   stall = 0; 
+  rand_target_search_x = REG_RAND[0]; 
+  rand_target_search_y = REG_RAND[1]; 
   for (;;) {
+    // just write to current position 
+    REG_ARG[0] = '0' + state; 
+    REG_ARG[1] = REG_RAND[0]; 
+    REG_ARG[2] = REG_RAND[1]; 
+    REG_ARG[3] = REG_RAND[0] + REG_RAND[1] + REG_RAND[0]; 
+    *REG_CMD = CMD_WRITE; 
     // check state 
     REG_DEBUG[5] = state;
     switch(state) {

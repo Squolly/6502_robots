@@ -1,7 +1,7 @@
 import cookieParser from "cookie-parser";
 import express from "express";
 import multer from "multer";
-import { WebSocketServer } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
 import http from "node:http";
 import path from "node:path";
 
@@ -69,6 +69,10 @@ type SnapshotPayload = {
   world?: { w: number; h: number };
   items?: Array<{ x: number; y: number }>;
   robots?: SnapshotRobot[];
+  scribble_render_mode?: "background" | "text";
+  scribble_revision?: number;
+  scribbles_full?: number[];
+  scribbles_delta?: Array<{ x: number; y: number; ch: number; r: number; g: number; b: number; rev: number }>;
 };
 
 function sanitizeAssemblerError(fileName: string, raw: unknown): string {
@@ -392,6 +396,14 @@ app.use("/", express.static("frontend/dist"));
 
 const httpServer = http.createServer(app);
 const wss = new WebSocketServer({ server: httpServer, path: "/ws" });
+const wsLastScribbleRevision = new WeakMap<WebSocket, number>();
+
+wss.on("connection", (socket) => {
+  wsLastScribbleRevision.delete(socket);
+  socket.on("close", () => {
+    wsLastScribbleRevision.delete(socket);
+  });
+});
 
 async function restoreRobotsFromPersistence(): Promise<boolean> {
   const persisted = listPersistedRobotPrograms();
@@ -414,17 +426,22 @@ async function restoreRobotsFromPersistence(): Promise<boolean> {
 }
 
 setInterval(async () => {
-  let snap: unknown = null;
-  try {
-    snap = await sim.send({ cmd: "snapshot" });
-  } catch {
-    return;
-  }
-  syncScoresFromSnapshot(snap as SnapshotPayload);
-  const payload = JSON.stringify(enrichSnapshotWithRobotMetadata(snap as SnapshotPayload));
   for (const client of wss.clients) {
     if (client.readyState === client.OPEN) {
-      client.send(payload);
+      const lastRevision = wsLastScribbleRevision.get(client);
+      const request =
+        typeof lastRevision === "number"
+          ? { cmd: "snapshot", scribbles_full: 0, scribble_since: lastRevision }
+          : { cmd: "snapshot", scribbles_full: 1 };
+      try {
+        const snap = (await sim.send(request)) as SnapshotPayload;
+        syncScoresFromSnapshot(snap);
+        const revision = typeof snap.scribble_revision === "number" ? snap.scribble_revision : lastRevision ?? 0;
+        wsLastScribbleRevision.set(client, revision);
+        client.send(JSON.stringify(enrichSnapshotWithRobotMetadata(snap)));
+      } catch {
+        // Ignore per-client snapshot errors and try again on next tick.
+      }
     }
   }
 }, 100);

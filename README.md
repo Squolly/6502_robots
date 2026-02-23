@@ -140,6 +140,34 @@ This repository now also includes a split architecture:
 - `backend/` (Node.js + TypeScript API, auth, SQLite, upload + assemble pipeline)
 - `frontend/` (React browser UI with world rendering and memory map panel)
 
+## Scribble render mode config
+
+You can control how scribble colors are rendered via root config file:
+
+- `robots_config.json`
+
+Example:
+
+```json
+{
+  "scribbles": {
+    "render_mode": "background"
+  }
+}
+```
+
+Supported modes:
+
+- `background` (default): tile background gets tinted, text stays light
+- `text`: tile background stays unchanged, text glyph uses the scribble RGB color
+
+This setting is applied by:
+
+- simulation snapshot payload (`scribble_render_mode`)
+- browser frontend
+- admin viewer
+- native simulation viewer
+
 ### Build C++ simulation server
 
 ```bash

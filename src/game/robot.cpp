@@ -120,6 +120,7 @@ RobotCommand Robot::consume_command() noexcept {
     result.move = (cmd & mmio::CmdMove) != 0;
     result.grab = (cmd & mmio::CmdGrab) != 0;
     result.drop = (cmd & mmio::CmdDrop) != 0;
+    result.write = (cmd & mmio::CmdWrite) != 0;
     return result;
 }
 

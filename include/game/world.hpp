@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -12,6 +13,20 @@ struct Item {
     GridPos pos{};
     bool carried = false;
     uint8_t value = 1;
+};
+
+struct ScribbleCell {
+    uint8_t ch = 0;
+    uint8_t r = 0;
+    uint8_t g = 0;
+    uint8_t b = 0;
+};
+
+struct ScribbleDelta {
+    int x = 0;
+    int y = 0;
+    ScribbleCell cell{};
+    uint64_t revision = 0;
 };
 
 class World {
@@ -32,6 +47,9 @@ class World {
     int score_for_robot(int robot_id) const noexcept;
     std::vector<std::pair<int, int>> all_scores() const noexcept;
     void reset_scores() noexcept;
+    const std::vector<ScribbleCell>& scribbles() const noexcept;
+    uint64_t scribble_revision() const noexcept;
+    std::vector<ScribbleDelta> scribble_deltas_since(uint64_t since_revision) const noexcept;
 
   private:
     struct ScanState {
@@ -52,6 +70,8 @@ class World {
     bool is_score_drop_zone(GridPos p) const noexcept;
     void append_scan_entry(Robot& robot, uint8_t& count, uint16_t& ptr, uint8_t id, int dx, int dy, uint8_t param) noexcept;
     void run_scan(Robot& robot, const std::vector<Robot*>& robots, int side) noexcept;
+    size_t scribble_index(GridPos p) const noexcept;
+    void set_scribble(GridPos p, const ScribbleCell& cell) noexcept;
 
     int width_ = 0;
     int height_ = 0;
@@ -60,6 +80,9 @@ class World {
     std::vector<Item> items_;
     std::vector<ScanState> scan_states_;
     std::vector<int> robot_scores_;
+    std::vector<ScribbleCell> scribbles_;
+    std::vector<uint64_t> scribble_cell_revision_;
+    uint64_t scribble_revision_ = 0;
     uint32_t spawn_rng_ = 0x91E10DA5u;
 };
 

@@ -20,6 +20,7 @@ struct RobotCommand {
     bool move = false;
     bool grab = false;
     bool drop = false;
+    bool write = false;
 };
 
 class Robot {

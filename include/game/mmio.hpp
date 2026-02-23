@@ -9,7 +9,7 @@ constexpr uint16_t kEnd = 0xFFFF;
 
 namespace reg {
 constexpr uint16_t kMoveDirection = 0x00; // 0:none 1:up 2:right 3:down 4:left
-constexpr uint16_t kCommand = 0x01;       // bit0:move bit1:grab bit2:drop (one-shot, cleared by world)
+constexpr uint16_t kCommand = 0x01;       // bit0:move bit1:grab bit2:drop bit3:write (one-shot, cleared by world)
 constexpr uint16_t kStatus = 0x02;        // status/result flags set by world
 constexpr uint16_t kPosXLo = 0x10;
 constexpr uint16_t kPosXHi = 0x11;
@@ -29,6 +29,26 @@ constexpr uint16_t kScanRange = 0x32;         // side length (default 7, clamp 1
 constexpr uint16_t kScanLatencyInstr = 0x33;  // scan delay in CPU instructions (default 10)
 constexpr uint16_t kScanRemainLo = 0x34;      // remaining instruction countdown, low byte
 constexpr uint16_t kScanRemainHi = 0x35;      // remaining instruction countdown, high byte
+constexpr uint16_t kSysArg0 = 0x60;
+constexpr uint16_t kSysArg1 = 0x61;
+constexpr uint16_t kSysArg2 = 0x62;
+constexpr uint16_t kSysArg3 = 0x63;
+constexpr uint16_t kSysArg4 = 0x64;
+constexpr uint16_t kSysArg5 = 0x65;
+constexpr uint16_t kSysArg6 = 0x66;
+constexpr uint16_t kSysArg7 = 0x67;
+constexpr uint16_t kSysArg8 = 0x68;
+constexpr uint16_t kSysArg9 = 0x69;
+constexpr uint16_t kSysArgA = 0x6A;
+constexpr uint16_t kSysArgB = 0x6B;
+constexpr uint16_t kSysArgC = 0x6C;
+constexpr uint16_t kSysArgD = 0x6D;
+constexpr uint16_t kSysArgE = 0x6E;
+constexpr uint16_t kSysArgF = 0x6F;
+constexpr uint16_t kWriteChar = kSysArg0;
+constexpr uint16_t kWriteR = kSysArg1;
+constexpr uint16_t kWriteG = kSysArg2;
+constexpr uint16_t kWriteB = kSysArg3;
 
 } // namespace reg
 
@@ -43,7 +63,8 @@ enum Direction : uint8_t {
 enum CommandBits : uint8_t {
     CmdMove = 1u << 0,
     CmdGrab = 1u << 1,
-    CmdDrop = 1u << 2
+    CmdDrop = 1u << 2,
+    CmdWrite = 1u << 3
 };
 
 enum ScanControlBits : uint8_t {

@@ -1,7 +1,10 @@
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <fstream>
 #include <regex>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -27,6 +30,19 @@ struct SnapshotView {
     double cpu_hz = 0.0;
     int world_w = 256;
     int world_h = 256;
+    std::string scribble_render_mode = "background";
+    uint64_t scribble_revision = 0;
+    bool has_scribbles_full = false;
+    std::vector<uint8_t> scribbles_full;
+    struct ScribbleDeltaView {
+        int x = 0;
+        int y = 0;
+        uint8_t ch = 0;
+        uint8_t r = 0;
+        uint8_t g = 0;
+        uint8_t b = 0;
+    };
+    std::vector<ScribbleDeltaView> scribbles_delta;
     std::vector<Vector2> items;
     std::vector<RobotView> robots;
 };
@@ -64,6 +80,22 @@ uint16_t parse_port(int argc, char** argv) {
     return port;
 }
 
+std::string load_scribble_render_mode_from_config() {
+    std::ifstream in("robots_config.json");
+    if (!in.is_open()) {
+        return "background";
+    }
+    std::ostringstream buf;
+    buf << in.rdbuf();
+    const std::string json = buf.str();
+    std::smatch m;
+    const std::regex mode_re("\"render_mode\"\\s*:\\s*\"([^\"]+)\"");
+    if (!std::regex_search(json, m, mode_re) || m.size() < 2) {
+        return "background";
+    }
+    return m[1].str() == "text" ? "text" : "background";
+}
+
 SnapshotView parse_snapshot(const std::string& json) {
     SnapshotView out{};
     out.ok = json.find("\"ok\":true") != std::string::npos;
@@ -79,6 +111,45 @@ SnapshotView parse_snapshot(const std::string& json) {
         if (std::regex_search(json, m, std::regex("\"world\":\\{\"w\":(\\d+),\"h\":(\\d+)\\}")) && m.size() > 2) {
             out.world_w = std::stoi(m[1].str());
             out.world_h = std::stoi(m[2].str());
+        }
+    }
+    {
+        std::smatch m;
+        if (std::regex_search(json, m, std::regex("\"scribble_render_mode\":\"([^\"]+)\"")) && m.size() > 1) {
+            out.scribble_render_mode = (m[1].str() == "text") ? "text" : "background";
+        }
+    }
+    {
+        std::smatch m;
+        if (std::regex_search(json, m, std::regex("\"scribble_revision\":(\\d+)")) && m.size() > 1) {
+            out.scribble_revision = static_cast<uint64_t>(std::stoull(m[1].str()));
+        }
+    }
+    const size_t scribbles_full_pos = json.find("\"scribbles_full\":[");
+    const size_t scribbles_delta_pos = json.find("],\"scribbles_delta\":[");
+    if (scribbles_full_pos != std::string::npos && scribbles_delta_pos != std::string::npos && scribbles_delta_pos > scribbles_full_pos) {
+        out.has_scribbles_full = true;
+        const std::string full = json.substr(scribbles_full_pos, scribbles_delta_pos - scribbles_full_pos);
+        const std::regex num_re("(-?\\d+)");
+        for (std::sregex_iterator it(full.begin(), full.end(), num_re), end; it != end; ++it) {
+            const int value = std::stoi((*it)[1].str());
+            out.scribbles_full.push_back(static_cast<uint8_t>(std::clamp(value, 0, 255)));
+        }
+    }
+    const size_t scribbles_arr = json.find("\"scribbles_delta\":[");
+    const size_t items_sep = json.find("],\"items\":[");
+    if (scribbles_arr != std::string::npos && items_sep != std::string::npos && items_sep > scribbles_arr) {
+        const std::string deltas = json.substr(scribbles_arr, items_sep - scribbles_arr);
+        const std::regex delta_re("\\{\"x\":(-?\\d+),\"y\":(-?\\d+),\"ch\":(-?\\d+),\"r\":(-?\\d+),\"g\":(-?\\d+),\"b\":(-?\\d+),\"rev\":(\\d+)\\}");
+        for (std::sregex_iterator it(deltas.begin(), deltas.end(), delta_re), end; it != end; ++it) {
+            SnapshotView::ScribbleDeltaView delta{};
+            delta.x = std::stoi((*it)[1].str());
+            delta.y = std::stoi((*it)[2].str());
+            delta.ch = static_cast<uint8_t>(std::clamp(std::stoi((*it)[3].str()), 0, 255));
+            delta.r = static_cast<uint8_t>(std::clamp(std::stoi((*it)[4].str()), 0, 255));
+            delta.g = static_cast<uint8_t>(std::clamp(std::stoi((*it)[5].str()), 0, 255));
+            delta.b = static_cast<uint8_t>(std::clamp(std::stoi((*it)[6].str()), 0, 255));
+            out.scribbles_delta.push_back(delta);
         }
     }
 
@@ -141,14 +212,46 @@ int main(int argc, char** argv) {
     double target_cpu_hz = parse_cpu_hz(argc, argv);
     float poll_accum = 0.0f;
     bool dragging = false;
+    uint64_t last_scribble_revision = 0;
+    std::vector<uint8_t> scribbles;
+    bool scribbles_initialized = false;
+    std::string scribble_render_mode = load_scribble_render_mode_from_config();
 
     while (!WindowShouldClose()) {
         const float dt = GetFrameTime();
         poll_accum += dt;
         if (poll_accum >= 0.1f) {
             std::string response;
-            if (ipc.request_line("{\"cmd\":\"snapshot\"}", response)) {
+            const std::string snapshot_req = !scribbles_initialized
+                ? "{\"cmd\":\"snapshot\",\"scribbles_full\":1}"
+                : ("{\"cmd\":\"snapshot\",\"scribbles_full\":0,\"scribble_since\":" + std::to_string(last_scribble_revision) + "}");
+            if (ipc.request_line(snapshot_req, response)) {
                 snap = parse_snapshot(response);
+                const size_t expected = static_cast<size_t>(std::max(0, snap.world_w)) * static_cast<size_t>(std::max(0, snap.world_h)) * 4;
+                if (snap.has_scribbles_full && snap.scribbles_full.size() == expected) {
+                    scribbles = snap.scribbles_full;
+                    scribbles_initialized = true;
+                } else if (!scribbles_initialized && expected > 0) {
+                    scribbles.assign(expected, 0);
+                    scribbles_initialized = true;
+                }
+                if (scribbles_initialized && expected == scribbles.size()) {
+                    for (const SnapshotView::ScribbleDeltaView& delta : snap.scribbles_delta) {
+                        if (delta.x < 0 || delta.y < 0 || delta.x >= snap.world_w || delta.y >= snap.world_h) {
+                            continue;
+                        }
+                        const size_t idx = (static_cast<size_t>(delta.y) * static_cast<size_t>(snap.world_w) + static_cast<size_t>(delta.x)) * 4;
+                        if (idx + 3 >= scribbles.size()) {
+                            continue;
+                        }
+                        scribbles[idx] = delta.ch;
+                        scribbles[idx + 1] = delta.r;
+                        scribbles[idx + 2] = delta.g;
+                        scribbles[idx + 3] = delta.b;
+                    }
+                }
+                last_scribble_revision = std::max(last_scribble_revision, snap.scribble_revision);
+                scribble_render_mode = snap.scribble_render_mode == "text" ? "text" : "background";
             } else {
                 snap.ok = false;
             }
@@ -238,6 +341,37 @@ int main(int argc, char** argv) {
                     DrawRectangle(px, py, tile, tile, {70, 210, 120, 65});
                 }
                 DrawRectangleLines(px, py, tile, tile, {36, 44, 58, 255});
+            }
+        }
+        if (scribbles_initialized && scribbles.size() >= static_cast<size_t>(snap.world_w) * static_cast<size_t>(snap.world_h) * 4) {
+            const int font_size = std::max(8, static_cast<int>(std::round(tile * 0.7f)));
+            for (int y = 0; y < snap.world_h; ++y) {
+                for (int x = 0; x < snap.world_w; ++x) {
+                    const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(snap.world_w) + static_cast<size_t>(x)) * 4;
+                    const uint8_t ch = scribbles[idx];
+                    const uint8_t r = scribbles[idx + 1];
+                    const uint8_t g = scribbles[idx + 2];
+                    const uint8_t b = scribbles[idx + 3];
+                    if (ch == 0 && r == 0 && g == 0 && b == 0) {
+                        continue;
+                    }
+                    const int px = world_x + static_cast<int>(offset.x) + x * tile;
+                    const int py = world_y + static_cast<int>(offset.y) + y * tile;
+                    if (scribble_render_mode != "text") {
+                        DrawRectangle(px, py, tile, tile, {r, g, b, 85});
+                    }
+                    if (ch >= 32 && ch <= 126) {
+                        const char text[2] = {static_cast<char>(ch), '\0'};
+                        const int tw = MeasureText(text, font_size);
+                        DrawText(
+                            text,
+                            px + (tile - tw) / 2,
+                            py + (tile - font_size) / 2,
+                            font_size,
+                            scribble_render_mode == "text" ? Color{r, g, b, 255} : Color{242, 245, 252, 255}
+                        );
+                    }
+                }
             }
         }
         for (const Vector2& item : snap.items) {

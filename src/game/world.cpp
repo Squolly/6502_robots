@@ -1,17 +1,37 @@
 #include "game/world.hpp"
 
 #include <algorithm>
+#include <cstdlib>
+#include <ctime>
 #include "game/mmio.hpp"
 
 namespace game {
 
-World::World(int width, int height) noexcept : width_(width), height_(height) {}
+World::World(int width, int height) noexcept : width_(width), height_(height) {
+    const size_t cell_count = static_cast<size_t>(std::max(0, width_)) * static_cast<size_t>(std::max(0, height_));
+    scribbles_.resize(cell_count);
+    scribble_cell_revision_.assign(cell_count, 0);
+}
 
 namespace {
 
-uint8_t roll_item_value(uint32_t& rng_state) noexcept {
-    rng_state = rng_state * 1664525u + 1013904223u;
-    return (rng_state % 10u) == 0u ? static_cast<uint8_t>(2) : static_cast<uint8_t>(1);
+void ensure_rng_seeded() noexcept {
+    static bool seeded = false;
+    if (!seeded) {
+        std::srand(static_cast<unsigned>(std::time(nullptr)));
+        seeded = true;
+    }
+}
+
+int random_int(int max_exclusive) noexcept {
+    if (max_exclusive <= 1) {
+        return 0;
+    }
+    return std::rand() % max_exclusive;
+}
+
+uint8_t roll_item_value() noexcept {
+    return (random_int(10) == 0) ? static_cast<uint8_t>(2) : static_cast<uint8_t>(1);
 }
 
 } // namespace
@@ -33,28 +53,11 @@ void World::clear_items() noexcept {
 }
 
 void World::add_random_items(int count, const std::vector<Robot*>& robots, uint32_t& rng_state) noexcept {
+    (void)rng_state;
     if (count <= 0) {
         return;
     }
-
-    const int max_attempts = std::max(128, count * 80);
-    int placed = 0;
-    for (int attempt = 0; attempt < max_attempts && placed < count; ++attempt) {
-        rng_state = rng_state * 1664525u + 1013904223u;
-        const int x = static_cast<int>(rng_state % static_cast<uint32_t>(std::max(1, width_)));
-        rng_state = rng_state * 1664525u + 1013904223u;
-        const int y = static_cast<int>(rng_state % static_cast<uint32_t>(std::max(1, height_)));
-        const GridPos p{x, y};
-        if (has_free_item_at(p) || has_any_robot_at(robots, p, -1)) {
-            continue;
-        }
-        items_.push_back({p, false, roll_item_value(rng_state)});
-        ++placed;
-    }
-
-    if (placed >= count) {
-        return;
-    }
+    ensure_rng_seeded();
 
     std::vector<GridPos> free_cells;
     free_cells.reserve(static_cast<size_t>(std::max(0, width_)) * static_cast<size_t>(std::max(0, height_)));
@@ -72,15 +75,13 @@ void World::add_random_items(int count, const std::vector<Robot*>& robots, uint3
     }
 
     for (size_t i = free_cells.size(); i > 1; --i) {
-        rng_state = rng_state * 1664525u + 1013904223u;
-        const size_t j = static_cast<size_t>(rng_state % static_cast<uint32_t>(i));
+        const size_t j = static_cast<size_t>(random_int(static_cast<int>(i)));
         std::swap(free_cells[i - 1], free_cells[j]);
     }
 
-    const int remaining = count - placed;
-    const int fallback_take = std::min(remaining, static_cast<int>(free_cells.size()));
-    for (int i = 0; i < fallback_take; ++i) {
-        items_.push_back({free_cells[static_cast<size_t>(i)], false, roll_item_value(rng_state)});
+    const int take = std::min(count, static_cast<int>(free_cells.size()));
+    for (int i = 0; i < take; ++i) {
+        items_.push_back({free_cells[static_cast<size_t>(i)], false, roll_item_value()});
     }
 }
 
@@ -136,6 +137,37 @@ std::vector<std::pair<int, int>> World::all_scores() const noexcept {
 
 void World::reset_scores() noexcept {
     std::fill(robot_scores_.begin(), robot_scores_.end(), 0);
+}
+
+const std::vector<ScribbleCell>& World::scribbles() const noexcept {
+    return scribbles_;
+}
+
+uint64_t World::scribble_revision() const noexcept {
+    return scribble_revision_;
+}
+
+std::vector<ScribbleDelta> World::scribble_deltas_since(uint64_t since_revision) const noexcept {
+    std::vector<ScribbleDelta> out;
+    for (int y = 0; y < height_; ++y) {
+        for (int x = 0; x < width_; ++x) {
+            const GridPos p{x, y};
+            const size_t idx = scribble_index(p);
+            if (idx >= scribble_cell_revision_.size()) {
+                continue;
+            }
+            if (scribble_cell_revision_[idx] <= since_revision) {
+                continue;
+            }
+            ScribbleDelta delta{};
+            delta.x = x;
+            delta.y = y;
+            delta.cell = scribbles_[idx];
+            delta.revision = scribble_cell_revision_[idx];
+            out.push_back(delta);
+        }
+    }
+    return out;
 }
 
 void World::ensure_scan_state(int robot_id) noexcept {
@@ -294,6 +326,27 @@ void World::run_scan(Robot& robot, const std::vector<Robot*>& robots, int side) 
     robot.bus().mem[0xFE00] = count;
 }
 
+size_t World::scribble_index(GridPos p) const noexcept {
+    return static_cast<size_t>(p.y) * static_cast<size_t>(std::max(0, width_)) + static_cast<size_t>(p.x);
+}
+
+void World::set_scribble(GridPos p, const ScribbleCell& cell) noexcept {
+    if (!in_bounds(p)) {
+        return;
+    }
+    const size_t idx = scribble_index(p);
+    if (idx >= scribbles_.size()) {
+        return;
+    }
+    const ScribbleCell prev = scribbles_[idx];
+    if (prev.ch == cell.ch && prev.r == cell.r && prev.g == cell.g && prev.b == cell.b) {
+        return;
+    }
+    scribbles_[idx] = cell;
+    ++scribble_revision_;
+    scribble_cell_revision_[idx] = scribble_revision_;
+}
+
 void World::update(std::vector<Robot*>& robots) noexcept {
     for (Robot* robot : robots) {
         if (robot == nullptr) {
@@ -396,6 +449,17 @@ void World::update(std::vector<Robot*>& robots) noexcept {
                 }
             }
             robot->clear_command_bits(mmio::CmdDrop);
+        }
+
+        if (cmd.write) {
+            const ScribbleCell cell{
+                robot->read_mmio(mmio::reg::kWriteChar),
+                robot->read_mmio(mmio::reg::kWriteR),
+                robot->read_mmio(mmio::reg::kWriteG),
+                robot->read_mmio(mmio::reg::kWriteB)
+            };
+            set_scribble(robot->position(), cell);
+            robot->clear_command_bits(mmio::CmdWrite);
         }
 
         robot->set_status(status);
