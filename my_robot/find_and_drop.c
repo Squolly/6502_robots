@@ -12,6 +12,16 @@
 #define CMD_GRAB 2u
 #define CMD_DROP 4u
 #define CMD_WRITE 8u
+#define CMD_FUNCTION 16u
+
+/* 6502 interrupt prologue/epilogue - must use macros (no JSR) so stack stays correct */
+#define IRQ_SAVE_REGS() do { \
+    __asm__("sei"); \
+    __asm__("pha"); __asm__("txa"); __asm__("pha"); __asm__("tya"); __asm__("pha"); \
+} while (0)
+#define IRQ_RESTORE_REGS() do { \
+    __asm__("pla"); __asm__("tay"); __asm__("pla"); __asm__("tax"); __asm__("pla"); \
+} while (0)
 
 typedef unsigned char u8; 
 typedef signed char s8; 
@@ -23,8 +33,18 @@ static volatile u8* const REG_POS_X = (u8*)0xFF10;
 static volatile u8* const REG_POS_Y = (u8*)0xFF12;
 static volatile u8* const REG_CARRYING = (u8*)0xFF14;
 static volatile u8* const REG_ITEM_HERE = (u8*)0xFF15;
+static volatile u8* const REG_BATTERY_LO = (u8*)0xFF16;
+static volatile u8* const REG_BATTERY_HI = (u8*)0xFF17;
+static volatile u8* const REG_LOW_BATTERY_HANDLER_LO = (u8*)0xFFF0;
+static volatile u8* const REG_LOW_BATTERY_HANDLER_HI = (u8*)0xFFF1;
+static volatile u8* const REG_LOW_BATTERY_THRESHOLD_LO = (u8*)0xFFF2;
+static volatile u8* const REG_LOW_BATTERY_THRESHOLD_HI = (u8*)0xFFF3;
 static volatile u8* const TIMER_MS = (u8*)0xFF20;
 static volatile u8* const REG_RAND = (u8*)0xFF24;
+static volatile u8* const REG_DAYLIGHT = (u8*)0xFF18;
+static volatile u8* const REG_WAKE_HANDLER_LO = (u8*)0xFF1A;
+static volatile u8* const REG_WAKE_HANDLER_HI = (u8*)0xFF1B;
+
 
 static volatile u8* const REG_SCAN_CTRL = (u8*)0xFF30;
 static volatile u8* const REG_SCAN_STATUS = (u8*)0xFF31;
@@ -35,6 +55,7 @@ static volatile u8* const REG_SCAN_TIMEOUT = (u8*)0xFF34;
 
 static volatile u8* const REG_DEBUG = (u8*)0xFF40;
 static volatile u8* const REG_ARG = (u8*)0xFF60;
+static volatile u8* const REG_FUNCTION_ARG = (u8*)0xFF64;
 
 
 static u8 state; 
@@ -121,6 +142,8 @@ static void search_item(void) {
 
     REG_DEBUG[0] = REG_RAND[0]; 
     REG_DEBUG[1] = REG_RAND[1]; 
+
+
 
     // 1. scan: is an item in sight? 
     *REG_SCAN_CTRL = 1; 
@@ -349,10 +372,59 @@ static void bringback_item(void) {
     state = STATE_SEARCH; 
 }
 
+static void low_voltage_handler(void) {
+    IRQ_SAVE_REGS();
+
+    *REG_FUNCTION_ARG = 0;  /* deploy solar panel (FUNCTION uses 0xFF64, not 0xFF60) */
+    *REG_CMD = CMD_FUNCTION;
+    while (*REG_CMD & CMD_FUNCTION) { }  /* wait for world to process */
+
+    /* wait until battery charged */
+    while (*REG_BATTERY_LO < 255 || *REG_BATTERY_HI < 255) {
+        REG_DEBUG[10] = *REG_BATTERY_LO;
+        REG_DEBUG[11] = *REG_BATTERY_HI;
+    }
+
+    *REG_FUNCTION_ARG = 1;  /* stow solar panel */
+    *REG_CMD = CMD_FUNCTION;
+    while (*REG_CMD & CMD_FUNCTION) { }
+
+    IRQ_RESTORE_REGS();
+    __asm__("rti");
+}
+
+static void wake_up_handler(void) {
+    IRQ_SAVE_REGS();
+
+    /* Wake interrupt fired - simulation clears sleep, we just return to main loop */
+
+    IRQ_RESTORE_REGS();
+    __asm__("rti");
+}
+
 int main(void) {
   stall = 0; 
   rand_target_search_x = REG_RAND[0]; 
   rand_target_search_y = REG_RAND[1]; 
+
+  /* Initialize low voltage interrupt */
+  {
+    unsigned short addr = (unsigned short)(void *)low_voltage_handler;
+    *REG_LOW_BATTERY_HANDLER_LO = (u8)(addr & 0xFF);
+    *REG_LOW_BATTERY_HANDLER_HI = (u8)(addr >> 8);
+  }
+  *REG_LOW_BATTERY_THRESHOLD_LO = (u8)(1000 & 0xFF);
+  *REG_LOW_BATTERY_THRESHOLD_HI = (u8)(1000 >> 8);
+
+  /* Initialize wake up interrupt */
+  {
+    unsigned short addr = (unsigned short)(void *)wake_up_handler;
+    *REG_WAKE_HANDLER_LO = (u8)(addr & 0xFF);
+    *REG_WAKE_HANDLER_HI = (u8)(addr >> 8);
+  }
+
+  __asm__("cli");   /* Enable interrupts - required or low voltage never fires */
+
   for (;;) {
     // just write to current position 
     REG_ARG[0] = '0' + state; 
@@ -362,6 +434,18 @@ int main(void) {
     *REG_CMD = CMD_WRITE; 
     // check state 
     REG_DEBUG[5] = state;
+
+    // battery in last DEBUG 
+    REG_DEBUG[10] = *REG_BATTERY_LO; 
+    REG_DEBUG[11] = *REG_BATTERY_HI; 
+
+    if (*REG_DAYLIGHT < 100) {
+      /* Night: sleep to save battery; wake interrupt will resume us */
+      *REG_FUNCTION_ARG = 2;  /* sleep */
+      *REG_CMD = CMD_FUNCTION;
+      while (*REG_CMD & CMD_FUNCTION) { }
+    }
+
     switch(state) {
         case STATE_SEARCH: 
             search_item(); 

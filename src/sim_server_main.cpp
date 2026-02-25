@@ -17,7 +17,7 @@ void signal_handler(int) {
 }
 
 double parse_cpu_hz(int argc, char** argv) {
-    double cpu_hz = 5000.0;
+    double cpu_hz = 1000.0;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         const std::string prefix = "--cpu-hz=";

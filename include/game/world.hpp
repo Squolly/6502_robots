@@ -12,6 +12,7 @@ namespace game {
 struct Item {
     GridPos pos{};
     bool carried = false;
+    int carried_by_robot_id = -1;
     uint8_t value = 1;
 };
 
@@ -36,6 +37,7 @@ class World {
     void add_placeholder_items() noexcept;
     void clear_items() noexcept;
     void add_random_items(int count, const std::vector<Robot*>& robots, uint32_t& rng_state) noexcept;
+    void release_carried_item_for_robot(int robot_id, const std::vector<Robot*>& robots) noexcept;
     void update(std::vector<Robot*>& robots) noexcept;
     int target_item_count() const noexcept;
 
@@ -67,6 +69,7 @@ class World {
     Item* find_free_item_at(GridPos p) noexcept;
     bool has_free_item_at(GridPos p) const noexcept;
     std::vector<Item>::iterator find_carried_item() noexcept;
+    std::vector<Item>::iterator find_carried_item_for_robot(int robot_id) noexcept;
     bool is_score_drop_zone(GridPos p) const noexcept;
     void append_scan_entry(Robot& robot, uint8_t& count, uint16_t& ptr, uint8_t id, int dx, int dy, uint8_t param) noexcept;
     void run_scan(Robot& robot, const std::vector<Robot*>& robots, int side) noexcept;

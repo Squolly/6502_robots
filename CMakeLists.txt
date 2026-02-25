@@ -14,6 +14,7 @@ find_package(raylib REQUIRED)
 set(ROBOTS_CORE_SOURCES
     src/cpu/6502.cpp
     src/cpu/bus.cpp
+    src/game/day_night.cpp
     src/game/mmio.cpp
     src/game/program_loader.cpp
     src/game/robot.cpp

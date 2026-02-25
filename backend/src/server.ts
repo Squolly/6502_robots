@@ -12,6 +12,7 @@ import {
   getRobotProgramPath,
   listHighscores,
   listPersistedRobotPrograms,
+  listUserIds,
   resetAllScores,
   saveAsmAndAssemble,
   saveCAndCompile,
@@ -160,14 +161,10 @@ app.post("/api/auth/login", async (req, res) => {
       maxAge: 30 * 24 * 60 * 60 * 1000
     });
 
+    // Only add/replace robot for new users. Existing users' robots stay in their current state.
     if (auth.created) {
       const defaultBin = await ensureDefaultProgram(auth.userId);
       await sim.send({ cmd: "replace_robot", user_id: String(auth.userId), binary_path: defaultBin, load_addr: 0x8000 });
-    } else {
-      const path = getRobotProgramPath(auth.userId);
-      if (path) {
-        await sim.send({ cmd: "replace_robot", user_id: String(auth.userId), binary_path: path, load_addr: 0x8000 });
-      }
     }
 
     const meta = getRobotMeta(auth.userId);
@@ -406,6 +403,16 @@ wss.on("connection", (socket) => {
 });
 
 async function restoreRobotsFromPersistence(): Promise<boolean> {
+  // Set sim CPU to 1000 Hz on startup
+  await sim.send({ cmd: "set_cpu_hz", cpu_hz: 1000 });
+
+  // Ensure all users have a robot (create default program for users without one)
+  for (const userId of listUserIds()) {
+    if (!getRobotProgramPath(userId)) {
+      await ensureDefaultProgram(userId);
+    }
+  }
+
   const persisted = listPersistedRobotPrograms();
   if (persisted.length === 0) {
     return true;
@@ -453,23 +460,28 @@ httpServer.listen(PORT, HOST, () => {
   let attempts = 0;
   const maxAttempts = 40;
   const retryMs = 3000;
-  const timer = setInterval(() => {
+
+  function tryRestore(): void {
     attempts += 1;
     void restoreRobotsFromPersistence()
       .then(() => {
         // eslint-disable-next-line no-console
         console.log("[backend] restored persisted robots to simulation.");
-        clearInterval(timer);
+        if (timer) clearInterval(timer);
       })
       .catch((err) => {
         if (attempts >= maxAttempts) {
           // eslint-disable-next-line no-console
           console.error(`[backend] robot restore failed after ${attempts} attempts: ${String(err)}`);
-          clearInterval(timer);
+          if (timer) clearInterval(timer);
           return;
         }
         // eslint-disable-next-line no-console
         console.warn(`[backend] restore attempt ${attempts}/${maxAttempts} failed, retrying...`);
       });
-  }, retryMs);
+  }
+
+  let timer: ReturnType<typeof setInterval> | null = null;
+  tryRestore(); // Run immediately
+  timer = setInterval(tryRestore, retryMs);
 });

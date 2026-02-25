@@ -7,7 +7,10 @@ type RobotSnap = {
   x: number;
   y: number;
   carrying: boolean;
+  solar_panel_deployed?: boolean;
+  sleeping?: boolean;
   status: number;
+  battery?: number;
   scan_busy: boolean;
   scan_side?: number;
   score?: number;
@@ -33,6 +36,8 @@ type Snapshot = {
   items: Array<{ x: number; y: number }>;
   robots: RobotSnap[];
   cpu_hz: number;
+  daylight?: number;
+  time_of_day?: number;  // 0-24h simulated clock
   scribble_render_mode?: "background" | "text";
   scribble_revision?: number;
   scribbles_full?: number[];
@@ -304,15 +309,39 @@ export function App() {
         return { x: offsetX, y: offsetY };
       });
     }
-    ctx.fillStyle = "rgb(16 18 26)";
+    const lightLevel = (snap.daylight ?? 255) / 255;
+    const lightRadiusTiles = 5;
+    const tileBrightness = (gx: number, gy: number): number => {
+      let robotFactor = 0;
+      for (const robot of snap.robots) {
+        if (robot.sleeping) continue;
+        if ((robot.battery ?? 0) <= 0) continue;
+        const dx = gx + 0.5 - robot.x;
+        const dy = gy + 0.5 - robot.y;
+        const d = Math.sqrt(dx * dx + dy * dy);
+        const f = Math.max(0, 1 - d / lightRadiusTiles);
+        if (f > robotFactor) robotFactor = f;
+      }
+      return Math.min(1, lightLevel + (1 - lightLevel) * robotFactor);
+    };
+    const itemBrightness = (gx: number, gy: number): number => tileBrightness(gx, gy);
+    const skipThreshold = 0.01;
+    const bgR = Math.round(16 * lightLevel);
+    const bgG = Math.round(18 * lightLevel);
+    const bgB = Math.round(26 * lightLevel);
+
+    ctx.fillStyle = `rgb(${bgR}, ${bgG}, ${bgB})`;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.strokeStyle = "rgb(36 44 58)";
     for (let y = 0; y < snap.world.h; y += 1) {
       for (let x = 0; x < snap.world.w; x += 1) {
+        const tileBright = tileBrightness(x, y);
+        if (tileBright <= skipThreshold) continue;
         if (y === 0 && x < 5) {
-          ctx.fillStyle = "rgba(70 210 120 / 0.25)";
+          ctx.fillStyle = `rgba(70, 210, 120, ${0.25 * tileBright})`;
           ctx.fillRect(offsetX + x * tile, offsetY + y * tile, tile, tile);
         }
+        ctx.strokeStyle = `rgba(36, 44, 58, ${tileBright})`;
         ctx.strokeRect(offsetX + x * tile, offsetY + y * tile, tile, tile);
       }
     }
@@ -325,6 +354,8 @@ export function App() {
       ctx.textBaseline = "middle";
       for (let y = 0; y < snap.world.h; y += 1) {
         for (let x = 0; x < snap.world.w; x += 1) {
+          const tileBright = tileBrightness(x, y);
+          if (tileBright <= skipThreshold) continue;
           const idx = (y * snap.world.w + x) * 4;
           const ch = scribbles[idx] ?? 0;
           const r = scribbles[idx + 1] ?? 0;
@@ -336,11 +367,13 @@ export function App() {
           const px = offsetX + x * tile;
           const py = offsetY + y * tile;
           if (scribbleRenderMode === "background") {
-            ctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.35)`;
+            ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${0.35 * tileBright})`;
             ctx.fillRect(px, py, tile, tile);
           }
           if (ch >= 32) {
-            ctx.fillStyle = scribbleRenderMode === "text" ? `rgb(${r} ${g} ${b})` : "rgb(245 247 252)";
+            ctx.fillStyle = scribbleRenderMode === "text"
+              ? `rgba(${r}, ${g}, ${b}, ${tileBright})`
+              : `rgba(245, 247, 252, ${tileBright})`;
             ctx.fillText(String.fromCharCode(ch), px + tile / 2, py + tile / 2);
           }
         }
@@ -351,9 +384,13 @@ export function App() {
 
     ctx.fillStyle = "rgb(245 206 78)";
     for (const item of snap.items) {
+      const itemBright = itemBrightness(item.x, item.y);
+      if (itemBright <= skipThreshold) continue;
+      ctx.globalAlpha = itemBright;
       ctx.beginPath();
       ctx.arc(offsetX + item.x * tile + tile / 2, offsetY + item.y * tile + tile / 2, Math.max(2, tile / 5), 0, Math.PI * 2);
       ctx.fill();
+      ctx.globalAlpha = 1;
     }
 
     const nowMs = Date.now();
@@ -374,6 +411,9 @@ export function App() {
       return false;
     };
     const robotUiStatus = (robot: RobotSnap): string => {
+      if (robot.sleeping) {
+        return "sleeping";
+      }
       if (robot.scan_busy) {
         return "scanning";
       }
@@ -396,23 +436,112 @@ export function App() {
       return "idle";
     };
 
+    ctx.globalAlpha = 1;
+    // First pass: draw all glows behind robots (gradient, alpha)
+    if (lightLevel < 0.5) {
+      for (const robot of snap.robots) {
+        if (robot.sleeping) continue;
+        if ((robot.battery ?? 0) <= 0) continue;
+        const body = Math.max(4, tile - 6);
+        const cx = offsetX + robot.x * tile + tile / 2;
+        const cy = offsetY + robot.y * tile + tile / 2;
+        const base = robot.color_hex && /^#[0-9a-fA-F]{6}$/.test(robot.color_hex) ? robot.color_hex : "#78befa";
+        const glowRadius = body + tile;
+        const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, glowRadius);
+        const rgb = base.match(/^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/);
+        const rr = rgb ? parseInt(rgb[1], 16) : 120;
+        const gg = rgb ? parseInt(rgb[2], 16) : 190;
+        const bb = rgb ? parseInt(rgb[3], 16) : 250;
+        grad.addColorStop(0, `rgba(${rr}, ${gg}, ${bb}, 0.6)`);
+        grad.addColorStop(0.5, `rgba(${rr}, ${gg}, ${bb}, 0.2)`);
+        grad.addColorStop(1, `rgba(${rr}, ${gg}, ${bb}, 0)`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(cx, cy, glowRadius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    // Second pass: draw robot bodies
     for (const robot of snap.robots) {
       const px = offsetX + robot.x * tile + 3;
       const py = offsetY + robot.y * tile + 3;
       const body = Math.max(4, tile - 6);
+      const cx = offsetX + robot.x * tile + tile / 2;
+      const cy = offsetY + robot.y * tile + tile / 2;
       const base = robot.color_hex && /^#[0-9a-fA-F]{6}$/.test(robot.color_hex) ? robot.color_hex : "#78befa";
-      ctx.fillStyle = robot.robot_id === activeRobotId ? "#ffe678" : base;
+      const m = base.match(/^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/);
+      const r = m ? parseInt(m[1], 16) : 120;
+      const g = m ? parseInt(m[2], 16) : 190;
+      const b = m ? parseInt(m[3], 16) : 250;
+      const robotBright = tileBrightness(robot.x, robot.y);
+      ctx.fillStyle = `rgb(${Math.floor(r * robotBright)}, ${Math.floor(g * robotBright)}, ${Math.floor(b * robotBright)})`;
       ctx.fillRect(px, py, body, body);
+      if (robot.robot_id === activeRobotId) {
+        ctx.strokeStyle = "#22cc44";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(px - 1, py - 1, body + 2, body + 2);
+        ctx.lineWidth = 1;
+      }
       if (robot.carrying) {
         ctx.fillStyle = "rgb(255 225 120)";
         ctx.beginPath();
         ctx.arc(px + body - 4, py + 4, 4, 0, Math.PI * 2);
         ctx.fill();
       }
+      // Battery bar (green→yellow→red, transparent background)
+      {
+        const battery = robot.battery ?? 10000;
+        const barW = 3;
+        const barH = body;
+        const barX = px + body + 2;
+        const barY = py;
+        const pct = battery / 65535;
+        const fillH = Math.floor(barH * pct);
+        if (fillH > 0) {
+          let r: number;
+          let g: number;
+          if (pct >= 0.5) {
+            const t = (pct - 0.5) * 2;
+            r = Math.floor(255 * (1 - t));
+            g = 255;
+          } else {
+            const t = pct * 2;
+            r = 255;
+            g = Math.floor(255 * t);
+          }
+          ctx.fillStyle = `rgb(${r}, ${g}, 0)`;
+          ctx.fillRect(barX, barY + (barH - fillH), barW, fillH);
+        }
+      }
+      // Solar panel indicator (black square with blue # on robot)
+      if (robot.solar_panel_deployed) {
+        const sq = Math.max(6, Math.floor(tile * 0.5));
+        const sqX = offsetX + robot.x * tile + (tile - sq) / 2;
+        const sqY = offsetY + robot.y * tile + (tile - sq) / 2;
+        ctx.fillStyle = "rgb(20 20 25)";
+        ctx.fillRect(sqX, sqY, sq, sq);
+        ctx.strokeStyle = "rgb(60 80 120)";
+        ctx.strokeRect(sqX, sqY, sq, sq);
+        ctx.fillStyle = "rgb(80 140 220)";
+        ctx.font = `${Math.max(8, Math.floor(sq * 0.8))}px Segoe UI`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("#", sqX + sq / 2, sqY + sq / 2);
+        ctx.textAlign = "left";
+        ctx.textBaseline = "alphabetic";
+      } else if (robot.sleeping) {
+        ctx.fillStyle = "rgb(50 90 160)";
+        ctx.font = `${Math.max(8, Math.floor(tile * 0.5))}px Segoe UI`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("Zz", cx, cy);
+        ctx.textAlign = "left";
+        ctx.textBaseline = "alphabetic";
+      }
       if (shouldShowScanOverlay(robot)) {
         const side = Math.max(1, Math.min(16, robot.scan_side ?? 7));
         const minOff = -Math.floor(side / 2);
-        ctx.fillStyle = "rgba(255 160 0 / 0.20)";
+        ctx.fillStyle = "rgba(255, 160, 0, 0.20)";
         const sx = offsetX + (robot.x + minOff) * tile;
         const sy = offsetY + (robot.y + minOff) * tile;
         ctx.fillRect(sx, sy, tile * side, tile * side);
@@ -421,12 +550,16 @@ export function App() {
       ctx.font = "12px Segoe UI";
       const tw = ctx.measureText(label).width;
       const tx = px + body * 0.5 - tw * 0.5;
-      const ty = py - 6;
+      const labelBelow = robot.y === 0;
+      const rectY = labelBelow ? py + body + 2 : py - 17;
+      const ty = labelBelow ? py + body + 16 : py - 6;
       ctx.fillStyle = "rgba(0 0 0 / 0.55)";
-      ctx.fillRect(tx - 4, ty - 11, tw + 8, 14);
+      ctx.fillRect(tx - 4, rectY, tw + 8, 14);
       ctx.fillStyle = "rgb(232 236 246)";
       ctx.fillText(label, tx, ty);
+      ctx.globalAlpha = 1;
     }
+
 
     if (hoveredRobotId != null) {
       const hovered = snap.robots.find((r) => r.robot_id === hoveredRobotId);
@@ -541,6 +674,14 @@ export function App() {
         </div>
         <p className="status">Pan: WASD / Arrow keys / mouse drag</p>
         {error && <p className="error">{error}</p>}
+        <div className="clockAbovePlayfield">
+          {(() => {
+            const t = displaySnapshot.time_of_day ?? 0;
+            const h = Math.floor(t) % 24;
+            const m = Math.floor((t % 1) * 60);
+            return `Time: ${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")} (24h)`;
+          })()}
+        </div>
         <canvas
           className="worldCanvas"
           ref={worldRef}
@@ -703,6 +844,16 @@ export function App() {
         <div className="card">
           <h2>Robots</h2>
           <p>CPU Hz: {displaySnapshot.cpu_hz?.toFixed(1) ?? "-"}</p>
+          <p>
+            Time:{" "}
+            {(() => {
+              const t = displaySnapshot.time_of_day ?? 0;
+              const h = Math.floor(t) % 24;
+              const m = Math.floor((t % 1) * 60);
+              return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+            })()}{" "}
+            (24h)
+          </p>
           <div className="robots">
             {displaySnapshot.robots.map((r) => (
               <button key={r.robot_id} className="robotBtn" onClick={() => setActiveRobotId(r.robot_id)}>
@@ -735,7 +886,7 @@ export function App() {
                 Position: ({selectedRobot.x}, {selectedRobot.y})
               </p>
               <p>
-                Status: {selectedRobot.scan_busy ? "scanning" : selectedRobot.carrying ? "carrying" : "idle"}
+                Status: {selectedRobot.sleeping ? "sleeping" : selectedRobot.scan_busy ? "scanning" : selectedRobot.carrying ? "carrying" : "idle"}
               </p>
               <p>Status events: {selectedRobot.status_history?.length ?? 0} / 32</p>
             </>

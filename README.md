@@ -5,12 +5,18 @@ This project runs a robot world (`256x256`) where each robot is controlled by it
 ## MMIO layout (`0xFF00 - 0xFFFF`)
 
 - `0xFF00` direction: `0 none`, `1 up`, `2 right`, `3 down`, `4 left`
-- `0xFF01` command bits: `bit0 move`, `bit1 grab`, `bit2 drop`
+- `0xFF01` command bits: `bit0 move`, `bit1 grab`, `bit2 drop`, `bit3 write`
 - `0xFF02` status flags from world (failed move/grab/drop)
 - `0xFF10` robot X position
 - `0xFF11` robot Y position
 - `0xFF12` carrying flag (`0/1`)
 - `0xFF13` item-on-tile sensor (`0/1`)
+- `0xFF16-0xFF17` battery level (16-bit, 0-65535). Each instruction consumes 1 charge. At 0 the CPU halts.
+- `0xFFF0-0xFFF1` low voltage interrupt handler address
+- `0xFFF2-0xFFF3` low voltage threshold (interrupt triggers when battery <= threshold)
+- `0xFF18` daylight sensor (read-only, 0=night, 255=day)
+- `0xFF1A-0xFF1B` wake interrupt handler address (for sleep/wake)
+- `0xFF01` bit4: FUNCTION command (`FF64`=0 deploy solar, `FF64`=1 stow, `FF64`=2 sleep, `FF64`=3 wake)
 - `0xFF32` scanner range (read-only effective value `7`)
 - `0xFF33` scanner latency (read-only effective value `10`)
 
@@ -167,6 +173,44 @@ This setting is applied by:
 - browser frontend
 - admin viewer
 - native simulation viewer
+
+## Solar panel config
+
+Robots can deploy a solar panel to charge their battery. Configure the charge rate in `robots_config.json`:
+
+```json
+{
+  "solar_panel": { "charge_per_second": 2000 }
+}
+```
+
+- `charge_per_second`: Battery units added per wall-clock second while solar panel is deployed (default: 2000).
+- Deploy: set `FF64=0`, set `FF01` bit4. Robot is immobilized and charges.
+- Stow: set `FF64=1`, set `FF01` bit4. Robot returns to normal operation.
+- Solar charging is scaled by daylight (0xFF18): at night no charge, at day full rate.
+
+## Day-night cycle config
+
+Configure the day-night cycle in `robots_config.json`:
+
+```json
+{
+  "day_night": {
+    "day_length_seconds": 720,
+    "day_duration_seconds": 360,
+    "night_duration_seconds": 360,
+    "transition_seconds": 30
+  },
+  "wake": { "interval_seconds": 10 }
+}
+```
+
+- `day_length_seconds`: Full cycle length (default 720 = 12 min).
+- `day_duration_seconds` / `night_duration_seconds`: Phase lengths.
+- `transition_seconds`: Blend duration between day and night.
+- `wake.interval_seconds`: For testing, sleeping robots with a non-zero wake handler (0xFF1A/0xFF1B) receive a wake signal every N seconds (default 10).
+
+Sleep: set `FF64=2`, set `FF01` bit4. Wake: set `FF64=3`, set `FF01` bit4. Read daylight at `0xFF18` (0=night, 255=day).
 
 ### Build C++ simulation server
 

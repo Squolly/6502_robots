@@ -8,6 +8,7 @@
 #include <regex>
 #include <sstream>
 
+#include "game/mmio.hpp"
 #include "game/program_loader.hpp"
 
 namespace server {
@@ -28,6 +29,8 @@ SimulationServer::SimulationServer(int world_w, int world_h, double cpu_hz, uint
       cpu_hz_(cpu_hz),
       default_load_addr_(default_load_addr) {
     scribble_render_mode_ = load_scribble_render_mode_from_config();
+    solar_charge_rate_ = load_solar_charge_rate_from_config();
+    wake_interval_seconds_ = load_wake_interval_from_config();
     world_.add_placeholder_items();
 }
 
@@ -39,10 +42,44 @@ void SimulationServer::tick(double dt_seconds) noexcept {
         return;
     }
 
+    clock_.tick();
+    const uint8_t daylight = clock_.daylight();
+
+    // Wake trigger: for sleeping robots with non-zero wake handler, fire every wake_interval_seconds
+    wake_accumulator_ += dt_seconds;
+    if (wake_accumulator_ >= wake_interval_seconds_) {
+        wake_accumulator_ = 0.0;
+        for (game::Robot* robot : robots) {
+            if (!robot->is_sleeping()) {
+                continue;
+            }
+            const uint16_t handler = static_cast<uint16_t>(
+                robot->read_mmio(game::mmio::reg::kWakeHandlerLo) |
+                (robot->read_mmio(game::mmio::reg::kWakeHandlerHi) << 8)
+            );
+            if (handler != 0) {
+                robot->trigger_wake_interrupt(handler);
+                robot->set_sleeping(false);
+            }
+        }
+    }
+
     std::vector<int> step_budget(robots.size(), 0);
     int max_steps = 0;
     for (size_t i = 0; i < robots.size(); ++i) {
-        step_budget[i] = robots[i]->prepare_frame(dt_seconds, cpu_hz_);
+        game::Robot* robot = robots[i];
+        robot->write_mmio(game::mmio::reg::kDaylight, daylight);
+
+        if (robot->is_sleeping()) {
+            step_budget[i] = 0;  // No CPU steps, no battery consumption
+        } else if (robot->is_solar_panel_deployed()) {
+            const double charge_rate = solar_charge_rate_ * static_cast<double>(daylight) / 255.0;
+            robot->charge_solar(dt_seconds, charge_rate);
+            robot->sync_state_to_mmio();
+            step_budget[i] = 1;  // Give 1 step per tick so robot can run a loop and eventually issue stow
+        } else {
+            step_budget[i] = robot->prepare_frame(dt_seconds, cpu_hz_);
+        }
         max_steps = std::max(max_steps, step_budget[i]);
     }
     if (max_steps <= 0) {
@@ -131,8 +168,11 @@ bool SimulationServer::create_or_replace_robot_from_binary(
     }
 
     UserRobot& existing = user_robots_[it->second];
-    const game::GridPos spawn = existing.robot ? existing.robot->position() : existing.spawn;
-    existing.spawn = spawn;
+    if (existing.robot && existing.robot->is_carrying()) {
+        std::vector<game::Robot*> robots = active_robot_ptrs_unsafe();
+        world_.release_carried_item_for_robot(existing.robot_id, robots);
+    }
+    const game::GridPos spawn = existing.spawn;
     existing.program_bytes = loaded.bytes;
     existing.load_addr = load_addr;
     existing.robot = std::make_unique<game::Robot>(existing.robot_id, spawn, loaded.bytes, load_addr);
@@ -277,6 +317,53 @@ std::string SimulationServer::load_scribble_render_mode_from_config() noexcept {
     return "background";
 }
 
+double SimulationServer::load_solar_charge_rate_from_config() noexcept {
+    std::ifstream in("robots_config.json");
+    if (!in.is_open()) {
+        return 2000.0;
+    }
+    std::ostringstream buf;
+    buf << in.rdbuf();
+    const std::string json = buf.str();
+    std::smatch m;
+    const std::regex re("\"charge_per_second\"\\s*:\\s*([0-9eE+\\-.]+)");
+    if (!std::regex_search(json, m, re) || m.size() < 2) {
+        return 2000.0;
+    }
+    try {
+        const double rate = std::stod(m[1].str());
+        return rate > 0.0 ? rate : 2000.0;
+    } catch (...) {
+        return 2000.0;
+    }
+}
+
+double SimulationServer::load_wake_interval_from_config() noexcept {
+    std::ifstream in("robots_config.json");
+    if (!in.is_open()) {
+        return 10.0;
+    }
+    std::ostringstream buf;
+    buf << in.rdbuf();
+    const std::string json = buf.str();
+    const size_t wake_pos = json.find("\"wake\"");
+    if (wake_pos == std::string::npos) {
+        return 10.0;
+    }
+    const std::string fragment = json.substr(wake_pos);
+    std::smatch m;
+    const std::regex re("\"interval_seconds\"\\s*:\\s*([0-9eE+\\-.]+)");
+    if (!std::regex_search(fragment, m, re) || m.size() < 2) {
+        return 10.0;
+    }
+    try {
+        const double interval = std::stod(m[1].str());
+        return interval > 0.0 ? interval : 10.0;
+    } catch (...) {
+        return 10.0;
+    }
+}
+
 int SimulationServer::parse_json_int(const std::string& input, const std::string& key, int fallback) noexcept {
     const std::regex re("\"" + key + "\"\\s*:\\s*(-?\\d+)");
     std::smatch m;
@@ -305,7 +392,9 @@ double SimulationServer::parse_json_double(const std::string& input, const std::
 
 std::string SimulationServer::build_snapshot_json_unsafe(bool include_scribbles_full, uint64_t scribble_since_revision) const noexcept {
     std::ostringstream out;
-    out << "{\"ok\":true,\"cpu_hz\":" << cpu_hz_ << ",\"world\":{\"w\":" << world_.width() << ",\"h\":" << world_.height() << "},";
+    out << "{\"ok\":true,\"cpu_hz\":" << cpu_hz_ << ",\"daylight\":" << static_cast<int>(clock_.daylight())
+        << ",\"time_of_day\":" << clock_.time_of_day_24h()
+        << ",\"world\":{\"w\":" << world_.width() << ",\"h\":" << world_.height() << "},";
     out << "\"scribble_render_mode\":\"" << json_escape(scribble_render_mode_) << "\",";
     out << "\"scribble_revision\":" << world_.scribble_revision() << ",";
     if (include_scribbles_full) {
@@ -364,7 +453,11 @@ std::string SimulationServer::build_snapshot_json_unsafe(bool include_scribbles_
         out << "{\"user_id\":\"" << json_escape(entry.user_id) << "\",\"robot_id\":" << entry.robot_id;
         out << ",\"x\":" << robot.position().x << ",\"y\":" << robot.position().y;
         out << ",\"carrying\":" << (robot.is_carrying() ? "true" : "false");
+        out << ",\"solar_panel_deployed\":" << (robot.is_solar_panel_deployed() ? "true" : "false");
+        out << ",\"sleeping\":" << (robot.is_sleeping() ? "true" : "false");
         out << ",\"status\":" << static_cast<int>(robot.read_mmio(game::mmio::reg::kStatus));
+        out << ",\"battery\":" << static_cast<int>(robot.read_mmio(game::mmio::reg::kBatteryLo) |
+                                                     (robot.read_mmio(game::mmio::reg::kBatteryHi) << 8));
         out << ",\"scan_busy\":" << (world_.scanner_busy(robot.id()) ? "true" : "false");
         out << ",\"scan_side\":" << world_.scanner_side(robot.id());
         out << ",\"score\":" << world_.score_for_robot(robot.id());

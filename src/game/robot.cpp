@@ -95,10 +95,33 @@ void Robot::run_for_seconds(double dt_seconds, double cpu_hz) noexcept {
 }
 
 void Robot::step_instruction() noexcept {
+    if (sleeping_) {
+        return;  // Sleeping - CPU halts, no battery consumption
+    }
+    if (battery_level_ == 0) {
+        return;  // Out of battery - CPU halts
+    }
+
+    // Check for low voltage interrupt
+    // Threshold stored at 0xFFF2-0xFFF3 (little endian)
+    const uint16_t threshold = static_cast<uint16_t>(
+        bus_.mem[0xFFF2] | (bus_.mem[0xFFF3] << 8)
+    );
+    if (threshold > 0 && battery_level_ <= threshold && !cpu_.get_flag(CPU6502<Bus>::Flag::I)) {
+        // Handler address stored at 0xFFF0-0xFFF1 (little endian)
+        const uint16_t handler = static_cast<uint16_t>(
+            bus_.mem[0xFFF0] | (bus_.mem[0xFFF1] << 8)
+        );
+        if (handler != 0) {
+            cpu_.trigger_low_voltage_interrupt(handler);
+        }
+    }
+
     pc_trail_[cpu_.reg.PC] = 1.0f;
     cpu_.step();
     refresh_random_regs();
     ++cpu_steps_since_update_;
+    --battery_level_;  // Each instruction consumes 1 charge
 }
 
 int Robot::last_cpu_steps() const noexcept {
@@ -121,6 +144,8 @@ RobotCommand Robot::consume_command() noexcept {
     result.grab = (cmd & mmio::CmdGrab) != 0;
     result.drop = (cmd & mmio::CmdDrop) != 0;
     result.write = (cmd & mmio::CmdWrite) != 0;
+    result.function = (cmd & mmio::CmdFunction) != 0;
+    result.function_arg = read_mmio(mmio::reg::kFunctionArg);
     return result;
 }
 
@@ -157,6 +182,41 @@ void Robot::set_carrying(bool value) noexcept {
     carrying_ = value;
 }
 
+bool Robot::is_solar_panel_deployed() const noexcept {
+    return solar_panel_deployed_;
+}
+
+void Robot::set_solar_panel_deployed(bool value) noexcept {
+    solar_panel_deployed_ = value;
+}
+
+bool Robot::is_sleeping() const noexcept {
+    return sleeping_;
+}
+
+void Robot::set_sleeping(bool value) noexcept {
+    sleeping_ = value;
+}
+
+void Robot::trigger_wake_interrupt(uint16_t handler_addr) noexcept {
+    if (handler_addr != 0) {
+        cpu_.trigger_wake_interrupt(handler_addr);
+    }
+}
+
+void Robot::add_battery_charge(uint16_t amount) noexcept {
+    const uint32_t sum = static_cast<uint32_t>(battery_level_) + static_cast<uint32_t>(amount);
+    battery_level_ = sum > 65535 ? 65535 : static_cast<uint16_t>(sum);
+}
+
+void Robot::charge_solar(double dt_seconds, double charge_per_second) noexcept {
+    if (!solar_panel_deployed_ || dt_seconds <= 0.0 || charge_per_second <= 0.0) {
+        return;
+    }
+    const double charge = dt_seconds * charge_per_second;
+    add_battery_charge(static_cast<uint16_t>(charge > 65535.0 ? 65535 : charge));
+}
+
 uint8_t Robot::read_mmio(uint16_t reg) const noexcept {
     return bus_.mem[mmio::addr(reg)];
 }
@@ -171,6 +231,8 @@ void Robot::sync_state_to_mmio() noexcept {
     write_mmio(mmio::reg::kPosXHi, static_cast<uint8_t>((pos_.x >> 8) & 0xFF));
     write_mmio(mmio::reg::kPosYHi, static_cast<uint8_t>((pos_.y >> 8) & 0xFF));
     write_mmio(mmio::reg::kCarrying, carrying_ ? 1 : 0);
+    write_mmio(mmio::reg::kBatteryLo, static_cast<uint8_t>(battery_level_ & 0xFF));
+    write_mmio(mmio::reg::kBatteryHi, static_cast<uint8_t>((battery_level_ >> 8) & 0xFF));
 }
 
 Bus& Robot::bus() noexcept {

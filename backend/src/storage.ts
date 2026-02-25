@@ -325,3 +325,8 @@ export function listPersistedRobotPrograms(): PersistedRobotProgram[] {
     programPath: r.program_path
   }));
 }
+
+export function listUserIds(): number[] {
+  const rows = db.prepare("SELECT id FROM users ORDER BY id ASC").all() as Array<{ id: number }>;
+  return rows.map((r) => r.id);
+}

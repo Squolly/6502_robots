@@ -1,18 +1,41 @@
 {
-  "label": "Build (bash/UCRT64)",
-  "type": "shell",
-  "command": "cmake --build build/ucrt64-debug -j",
-  "options": {
-    "shell": {
-      "executable": "E:\\MSYS2\\usr\\bin\\bash.exe",
-      "args": ["--login", "-i", "-c"]
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Build (bash/UCRT64)",
+      "type": "shell",
+      "command": "cmake --build build/ucrt64-debug -j",
+      "options": {
+        "shell": {
+          "executable": "E:\\MSYS2\\usr\\bin\\bash.exe",
+          "args": ["--login", "-i", "-c"]
+        },
+        "env": {
+          "MSYSTEM": "UCRT64",
+          "CHERE_INVOKING": "1",
+          "MSYS2_PATH_TYPE": "inherit"
+        }
+      },
+      "problemMatcher": ["$gcc"],
+      "group": { "kind": "build", "isDefault": true }
     },
-    "env": {
-      "MSYSTEM": "UCRT64",
-      "CHERE_INVOKING": "1",
-      "MSYS2_PATH_TYPE": "inherit"
+    {
+      "label": "Compile robot 5 program",
+      "type": "shell",
+      "command": "cd \"${workspaceFolder}\" && ./scripts/compile_user_program.sh 5",
+      "options": {
+        "shell": {
+          "executable": "E:\\MSYS2\\usr\\bin\\bash.exe",
+          "args": ["--login", "-i", "-c"]
+        },
+        "env": {
+          "MSYSTEM": "UCRT64",
+          "CHERE_INVOKING": "1",
+          "MSYS2_PATH_TYPE": "inherit"
+        }
+      },
+      "problemMatcher": ["$gcc"],
+      "group": "build"
     }
-  },
-  "problemMatcher": ["$gcc"],
-  "group": { "kind": "build", "isDefault": true }
+  ]
 }

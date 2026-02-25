@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "game/day_night.hpp"
 #include "game/robot.hpp"
 #include "game/world.hpp"
 
@@ -70,6 +71,8 @@ class SimulationServer {
     std::string build_snapshot_json_unsafe(bool include_scribbles_full, uint64_t scribble_since_revision) const noexcept;
     std::string build_memory_json_unsafe(int robot_id) const noexcept;
     static std::string load_scribble_render_mode_from_config() noexcept;
+    static double load_solar_charge_rate_from_config() noexcept;
+    static double load_wake_interval_from_config() noexcept;
 
     mutable std::mutex mu_;
     game::World world_;
@@ -84,6 +87,10 @@ class SimulationServer {
     uint16_t default_load_addr_ = 0x8000;
     size_t status_history_limit_ = 32;
     std::string scribble_render_mode_ = "background";
+    double solar_charge_rate_ = 2000.0;
+    double wake_interval_seconds_ = 10.0;
+    double wake_accumulator_ = 0.0;
+    game::DayNightClock clock_;
 };
 
 } // namespace server

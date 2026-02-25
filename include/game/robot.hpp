@@ -21,6 +21,8 @@ struct RobotCommand {
     bool grab = false;
     bool drop = false;
     bool write = false;
+    bool function = false;
+    uint8_t function_arg = 0;
 };
 
 class Robot {
@@ -47,6 +49,14 @@ class Robot {
     bool is_carrying() const noexcept;
     void set_carrying(bool value) noexcept;
 
+    bool is_solar_panel_deployed() const noexcept;
+    void set_solar_panel_deployed(bool value) noexcept;
+    bool is_sleeping() const noexcept;
+    void set_sleeping(bool value) noexcept;
+    void trigger_wake_interrupt(uint16_t handler_addr) noexcept;
+    void add_battery_charge(uint16_t amount) noexcept;
+    void charge_solar(double dt_seconds, double charge_per_second) noexcept;
+
     uint8_t read_mmio(uint16_t reg) const noexcept;
     void write_mmio(uint16_t reg, uint8_t value) noexcept;
     void sync_state_to_mmio() noexcept;
@@ -71,6 +81,9 @@ class Robot {
     uint32_t timer_ms_ = 0;
     uint16_t rand_state_ = 0;
     std::array<float, 65536> pc_trail_{};
+    uint16_t battery_level_ = 65535;  // Initial battery level (0-65535), max at start
+    bool solar_panel_deployed_ = false;
+    bool sleeping_ = false;
 
     Bus bus_;
     CPU6502<Bus> cpu_;

@@ -10,7 +10,7 @@ This document describes the robot control/status interface mapped into the last 
 | Address | Name | R/W | Description |
 |---|---|---|---|
 | `0xFF00` | `MOVE_DIRECTION` | R/W | Direction for next move command. Values: `0=none`, `1=up`, `2=right`, `3=down`, `4=left`. |
-| `0xFF01` | `COMMAND` | R/W | Command bits (one-shot): `bit0=move`, `bit1=grab`, `bit2=drop`, `bit3=write`. |
+| `0xFF01` | `COMMAND` | R/W | Command bits (one-shot): `bit0=move`, `bit1=grab`, `bit2=drop`, `bit3=write`, `bit4=function`. |
 | `0xFF02` | `STATUS` | R | Result flags set by world after command processing. |
 | `0xFF10` | `POS_X_LO` | R | Robot X position low byte. |
 | `0xFF11` | `POS_X_HI` | R | Robot X position high byte. |
@@ -18,6 +18,15 @@ This document describes the robot control/status interface mapped into the last 
 | `0xFF13` | `POS_Y_HI` | R | Robot Y position high byte. |
 | `0xFF14` | `CARRYING` | R | Carry state: `0=not carrying`, `1=carrying item`. |
 | `0xFF15` | `ITEM_HERE` | R | Tile sensor: `0=no item on tile`, `1=item present on current tile`. |
+| `0xFF16` | `BATTERY_LO` | R | Battery level low byte. 16-bit value (0-65535), each instruction consumes 1 charge. |
+| `0xFF17` | `BATTERY_HI` | R | Battery level high byte. At 0 the robot CPU halts. Shown as blue bar (0-100%) in viewer. |
+| `0xFF18` | `DAYLIGHT` | R | Daylight sensor: `0`=night, `255`=day, smooth transition. Written by simulation each tick. |
+| `0xFF1A` | `WAKE_HANDLER_LO` | R/W | Wake interrupt handler address low byte (little-endian). Non-zero enables wake-from-sleep. |
+| `0xFF1B` | `WAKE_HANDLER_HI` | R/W | Wake interrupt handler address high byte. |
+| `0xFFF0` | `LV_HANDLER_LO` | R/W | Low voltage interrupt handler address low byte. |
+| `0xFFF1` | `LV_HANDLER_HI` | R/W | Low voltage interrupt handler address high byte. |
+| `0xFFF2` | `LV_THRESHOLD_LO` | R/W | Low voltage threshold low byte. When battery drops to or below this value, interrupt triggers. |
+| `0xFFF3` | `LV_THRESHOLD_HI` | R/W | Low voltage threshold high byte. Set to 0 to disable low voltage interrupts. |
 | `0xFF20` | `TIMER_MS_0` | R | 32-bit millisecond timer, little-endian byte 0 (LSB). |
 | `0xFF21` | `TIMER_MS_1` | R | 32-bit millisecond timer, little-endian byte 1. |
 | `0xFF22` | `TIMER_MS_2` | R | 32-bit millisecond timer, little-endian byte 2. |
@@ -31,6 +40,7 @@ This document describes the robot control/status interface mapped into the last 
 | `0xFF34` | `SCAN_REMAIN_LO` | R | Remaining scan latency countdown low byte. |
 | `0xFF35` | `SCAN_REMAIN_HI` | R | Remaining scan latency countdown high byte. |
 | `0xFF60 - 0xFF6F` | `SYS_ARG0..SYS_ARGF` | R/W | General syscall argument registers. |
+| `0xFF64` | `FUNCTION_ARG` | R/W | For FUNCTION command: `0`=deploy solar panel, `1`=stow solar panel, `2`=sleep, `3`=wake. |
 
 ## Command bits (`0xFF01`)
 
@@ -49,6 +59,12 @@ This document describes the robot control/status interface mapped into the last 
     - `FF61` = red (`0..255`)
     - `FF62` = green (`0..255`)
     - `FF63` = blue (`0..255`)
+- `bit4` (`0x10`) `FUNCTION`
+  - Performs a function based on `FF64` (FUNCTION_ARG):
+    - `0` = deploy solar panel (robot immobilized, battery charges at configurable rate)
+    - `1` = stow solar panel (return to normal operation)
+    - `2` = sleep (CPU halts, no battery consumption; wake interrupt can resume)
+    - `3` = wake (clear sleep state)
 
 ## Status bits (`0xFF02`)
 
@@ -138,6 +154,49 @@ Typical robot program flow:
   - `0xFE` result list is updated atomically
   - scanner start bit is cleared
   - `SCAN_STATUS` flips to ready (`busy=0`, `ready=1`)
+
+## Low voltage interrupt
+
+The robot can trigger an interrupt when battery drops to or below a programmable threshold:
+
+- **Handler address**: Write to `0xFFF0-0xFFF1` (little-endian) - the address to jump to when interrupt triggers
+- **Threshold**: Write to `0xFFF2-0xFFF3` (little-endian) - the battery level that triggers the interrupt
+  - Set threshold to `0` to disable low voltage interrupts
+- **Trigger condition**: Before each CPU instruction, if `battery <= threshold` AND interrupts are enabled (`I` flag clear)
+
+**Interrupt behavior**:
+1. Pushes current PC (program counter) onto stack
+2. Pushes status register (P) onto stack with B flag clear
+3. Sets I flag (disables further IRQs)
+4. Jumps to handler address from `0xFFF0-0xFFF1`
+
+**Important notes**:
+- The interrupt only triggers if the I flag is clear (interrupts enabled)
+- Use `CLI` instruction to enable interrupts, `SEI` to disable
+- At battery level `0`, the CPU halts completely (no more instructions execute)
+- Typical usage: set threshold to ~1000-2000 (1.5-3% of full charge), handler should rush to drop zone or recharge station
+
+## Day-night cycle and daylight sensor
+
+- **`0xFF18` (DAYLIGHT)**: Read-only. `0` = full night, `255` = full day, smooth values during transitions.
+- The simulation drives a configurable day-night cycle (see `day_night` in `robots_config.json`).
+- Solar charging is scaled by daylight: at night (`0`) no charge, at day (`255`) full charge rate.
+- Rendering applies a dark overlay at night; non-sleeping robots show a glow when `daylight < 128`.
+
+## Sleep and wake interrupt
+
+Robots can enter a sleep state to halt the CPU and stop battery consumption:
+
+- **Sleep**: Set `FF64=2`, set `FF01` bit4 (FUNCTION). Robot CPU halts, no battery drain.
+- **Wake**: Set `FF64=3`, set `FF01` bit4 to clear sleep (or use wake interrupt).
+- **Wake handler**: Write address to `0xFF1A-0xFF1B` (little-endian). When a wake signal fires (e.g. test trigger every 10 seconds), the simulation jumps the CPU to this handler and clears sleep.
+- **Test trigger**: For development, sleeping robots with non-zero wake handler receive a wake signal every `wake.interval_seconds` (default 10) from config.
+
+**Wake interrupt behavior** (same as low-voltage):
+1. Pushes current PC onto stack
+2. Pushes status register (P) onto stack with B flag clear
+3. Sets I flag (disables further IRQs)
+4. Jumps to handler address from `0xFF1A-0xFF1B`
 
 ## Scoring and item respawn rules
 

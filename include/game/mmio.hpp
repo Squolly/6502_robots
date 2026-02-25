@@ -17,6 +17,11 @@ constexpr uint16_t kPosYLo = 0x12;
 constexpr uint16_t kPosYHi = 0x13;
 constexpr uint16_t kCarrying = 0x14;      // 0/1
 constexpr uint16_t kItemHere = 0x15;      // 0/1 placeholder sensor
+constexpr uint16_t kBatteryLo = 0x16;     // battery level low byte (0-255)
+constexpr uint16_t kBatteryHi = 0x17;     // battery level high byte (0-255), together 16-bit (0-65535)
+constexpr uint16_t kDaylight = 0x18;       // read-only: 0=night, 255=day, smooth in transition
+constexpr uint16_t kWakeHandlerLo = 0x1A; // R/W: wake interrupt handler address low byte (little-endian)
+constexpr uint16_t kWakeHandlerHi = 0x1B; // R/W: wake interrupt handler address high byte
 constexpr uint16_t kTimerMs0 = 0x20;      // 32-bit timer, little-endian byte 0 (LSB)
 constexpr uint16_t kTimerMs1 = 0x21;      // byte 1
 constexpr uint16_t kTimerMs2 = 0x22;      // byte 2
@@ -49,6 +54,7 @@ constexpr uint16_t kWriteChar = kSysArg0;
 constexpr uint16_t kWriteR = kSysArg1;
 constexpr uint16_t kWriteG = kSysArg2;
 constexpr uint16_t kWriteB = kSysArg3;
+constexpr uint16_t kFunctionArg = kSysArg4;
 
 } // namespace reg
 
@@ -64,7 +70,8 @@ enum CommandBits : uint8_t {
     CmdMove = 1u << 0,
     CmdGrab = 1u << 1,
     CmdDrop = 1u << 2,
-    CmdWrite = 1u << 3
+    CmdWrite = 1u << 3,
+    CmdFunction = 1u << 4
 };
 
 enum ScanControlBits : uint8_t {

@@ -20,14 +20,19 @@ struct RobotView {
     int x = 0;
     int y = 0;
     bool carrying = false;
+    bool solar_panel_deployed = false;
+    bool sleeping = false;
     bool scan_busy = false;
     int scan_side = 7;
     int score = 0;
+    int battery = 10000;  // 0-65535
 };
 
 struct SnapshotView {
     bool ok = false;
     double cpu_hz = 0.0;
+    int daylight = 255;
+    float time_of_day = 0.0f;  // 0-24h simulated clock
     int world_w = 256;
     int world_h = 256;
     std::string scribble_render_mode = "background";
@@ -108,6 +113,21 @@ SnapshotView parse_snapshot(const std::string& json) {
     }
     {
         std::smatch m;
+        if (std::regex_search(json, m, std::regex("\"daylight\":(\\d+)")) && m.size() > 1) {
+            out.daylight = std::clamp(std::stoi(m[1].str()), 0, 255);
+        }
+    }
+    {
+        std::smatch m;
+        if (std::regex_search(json, m, std::regex("\"time_of_day\":([0-9eE+\\-.]+)")) && m.size() > 1) {
+            try {
+                out.time_of_day = std::clamp(static_cast<float>(std::stod(m[1].str())), 0.0f, 24.0f);
+            } catch (...) {
+            }
+        }
+    }
+    {
+        std::smatch m;
         if (std::regex_search(json, m, std::regex("\"world\":\\{\"w\":(\\d+),\"h\":(\\d+)\\}")) && m.size() > 2) {
             out.world_w = std::stoi(m[1].str());
             out.world_h = std::stoi(m[2].str());
@@ -171,7 +191,7 @@ SnapshotView parse_snapshot(const std::string& json) {
         const std::string robots = json.substr(robots_arr, robots_end - robots_arr);
         const std::regex robot_re(
             "\\{\"user_id\":\"([^\"]*)\",\"robot_id\":(-?\\d+),\"x\":(-?\\d+),\"y\":(-?\\d+),\"carrying\":(true|false),"
-            "\"status\":(-?\\d+),\"scan_busy\":(true|false),\"scan_side\":(-?\\d+),\"score\":(-?\\d+),\"pc\":(-?\\d+),\"a\":(-?\\d+),\"xreg\":(-?\\d+),\"yreg\":"
+            "\"solar_panel_deployed\":(true|false),\"sleeping\":(true|false),\"status\":(-?\\d+),\"battery\":(-?\\d+),\"scan_busy\":(true|false),\"scan_side\":(-?\\d+),\"score\":(-?\\d+),\"pc\":(-?\\d+),\"a\":(-?\\d+),\"xreg\":(-?\\d+),\"yreg\":"
             "(-?\\d+),\"p\":(-?\\d+),\"s\":(-?\\d+)(?:,\"status_history\":\\[[^\\]]*\\])?\\}"
         );
         for (std::sregex_iterator it(robots.begin(), robots.end(), robot_re), end; it != end; ++it) {
@@ -181,9 +201,12 @@ SnapshotView parse_snapshot(const std::string& json) {
             r.x = std::stoi((*it)[3].str());
             r.y = std::stoi((*it)[4].str());
             r.carrying = (*it)[5].str() == "true";
-            r.scan_busy = (*it)[7].str() == "true";
-            r.scan_side = std::max(1, std::stoi((*it)[8].str()));
-            r.score = std::max(0, std::stoi((*it)[9].str()));
+            r.solar_panel_deployed = (*it)[6].str() == "true";
+            r.sleeping = (*it)[7].str() == "true";
+            r.battery = std::max(0, std::min(65535, std::stoi((*it)[9].str())));
+            r.scan_busy = (*it)[10].str() == "true";
+            r.scan_side = std::max(1, std::stoi((*it)[11].str()));
+            r.score = std::max(0, std::stoi((*it)[12].str()));
             out.robots.push_back(std::move(r));
         }
     }
@@ -333,20 +356,45 @@ int main(int argc, char** argv) {
 
         DrawRectangle(world_x - 1, world_y - 1, world_w_px + 2, world_h_px + 2, {8, 10, 18, 255});
         BeginScissorMode(world_x, world_y, world_w_px, world_h_px);
+        const float light_level = static_cast<float>(snap.daylight) / 255.0f;
+        const uint8_t bg_r = static_cast<uint8_t>(16.0f * light_level);
+        const uint8_t bg_g = static_cast<uint8_t>(18.0f * light_level);
+        const uint8_t bg_b = static_cast<uint8_t>(26.0f * light_level);
+        DrawRectangle(world_x, world_y, world_w_px, world_h_px, {bg_r, bg_g, bg_b, 255});
+        const float light_radius_tiles = 5.0f;
+
+        auto tile_brightness = [&](int gx, int gy) -> float {
+            float robot_factor = 0.0f;
+            for (const RobotView& r : snap.robots) {
+                if (r.sleeping) continue;
+                if (r.battery <= 0) continue;
+                const float dx = (gx + 0.5f) - static_cast<float>(r.x);
+                const float dy = (gy + 0.5f) - static_cast<float>(r.y);
+                const float d = std::sqrt(dx * dx + dy * dy);
+                const float f = std::max(0.0f, 1.0f - d / light_radius_tiles);
+                if (f > robot_factor) robot_factor = f;
+            }
+            return std::min(1.0f, light_level + (1.0f - light_level) * robot_factor);
+        };
+
         for (int y = 0; y < snap.world_h; ++y) {
             for (int x = 0; x < snap.world_w; ++x) {
+                const float tile_bright = tile_brightness(x, y);
+                if (tile_bright <= 0.01f) continue;
                 const int px = world_x + static_cast<int>(offset.x) + x * tile;
                 const int py = world_y + static_cast<int>(offset.y) + y * tile;
                 if (y == 0 && x < 5) {
-                    DrawRectangle(px, py, tile, tile, {70, 210, 120, 65});
+                    DrawRectangle(px, py, tile, tile, ColorAlpha({70, 210, 120, 255}, tile_bright * 0.25f));
                 }
-                DrawRectangleLines(px, py, tile, tile, {36, 44, 58, 255});
+                DrawRectangleLines(px, py, tile, tile, ColorAlpha({36, 44, 58, 255}, tile_bright));
             }
         }
         if (scribbles_initialized && scribbles.size() >= static_cast<size_t>(snap.world_w) * static_cast<size_t>(snap.world_h) * 4) {
             const int font_size = std::max(8, static_cast<int>(std::round(tile * 0.7f)));
             for (int y = 0; y < snap.world_h; ++y) {
                 for (int x = 0; x < snap.world_w; ++x) {
+                    const float tile_bright = tile_brightness(x, y);
+                    if (tile_bright <= 0.01f) continue;
                     const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(snap.world_w) + static_cast<size_t>(x)) * 4;
                     const uint8_t ch = scribbles[idx];
                     const uint8_t r = scribbles[idx + 1];
@@ -358,7 +406,7 @@ int main(int argc, char** argv) {
                     const int px = world_x + static_cast<int>(offset.x) + x * tile;
                     const int py = world_y + static_cast<int>(offset.y) + y * tile;
                     if (scribble_render_mode != "text") {
-                        DrawRectangle(px, py, tile, tile, {r, g, b, 85});
+                        DrawRectangle(px, py, tile, tile, ColorAlpha({r, g, b, 255}, tile_bright * 0.33f));
                     }
                     if (ch >= 32 && ch <= 126) {
                         const char text[2] = {static_cast<char>(ch), '\0'};
@@ -368,29 +416,85 @@ int main(int argc, char** argv) {
                             px + (tile - tw) / 2,
                             py + (tile - font_size) / 2,
                             font_size,
-                            scribble_render_mode == "text" ? Color{r, g, b, 255} : Color{242, 245, 252, 255}
+                            scribble_render_mode == "text"
+                                ? ColorAlpha({r, g, b, 255}, tile_bright)
+                                : ColorAlpha({242, 245, 252, 255}, tile_bright)
                         );
                     }
                 }
             }
         }
         for (const Vector2& item : snap.items) {
+            const float item_bright = tile_brightness(static_cast<int>(item.x), static_cast<int>(item.y));
+            if (item_bright <= 0.01f) continue;
             DrawCircle(
                 world_x + static_cast<int>(offset.x) + static_cast<int>(item.x) * tile + tile / 2,
                 world_y + static_cast<int>(offset.y) + static_cast<int>(item.y) * tile + tile / 2,
                 static_cast<float>(std::max(2, tile / 5)),
-                {245, 206, 78, 255}
+                ColorAlpha({245, 206, 78, 255}, item_bright)
             );
         }
         const Vector2 mouse = GetMousePosition();
         int hovered = -1;
+        // First pass: draw all glows behind robots (gradient via concentric circles)
+        if (light_level < 0.5f) {
+            for (const RobotView& r : snap.robots) {
+                if (r.sleeping) continue;
+                if (r.battery <= 0) continue;
+                const int body = std::max(4, tile - 6);
+                const int cx = world_x + static_cast<int>(offset.x) + r.x * tile + tile / 2;
+                const int cy = world_y + static_cast<int>(offset.y) + r.y * tile + tile / 2;
+                const Color glow_color = r.robot_id == active_robot_id ? Color{255, 230, 120, 255} : Color{120, 190, 250, 255};
+                const float radii[] = {static_cast<float>(body + 2), body + 6.0f, body + 12.0f, body + 20.0f, body + 30.0f, body + 42.0f};
+                const float alphas[] = {0.5f, 0.35f, 0.22f, 0.12f, 0.06f, 0.02f};
+                for (int i = 5; i >= 0; --i) {
+                    DrawCircle(cx, cy, radii[i], ColorAlpha(glow_color, alphas[i]));
+                }
+            }
+        }
+        // Second pass: draw robot bodies
         for (const RobotView& r : snap.robots) {
             const int px = world_x + static_cast<int>(offset.x) + r.x * tile + 3;
             const int py = world_y + static_cast<int>(offset.y) + r.y * tile + 3;
             const int body = std::max(4, tile - 6);
-            DrawRectangle(px, py, body, body, r.robot_id == active_robot_id ? Color{255, 230, 120, 255} : Color{120, 190, 250, 255});
+            const int cx = world_x + static_cast<int>(offset.x) + r.x * tile + tile / 2;
+            const int cy = world_y + static_cast<int>(offset.y) + r.y * tile + tile / 2;
+            {
+                const float robot_bright = tile_brightness(r.x, r.y);
+                const Color c = r.robot_id == active_robot_id ? Color{255, 230, 120, 255} : Color{120, 190, 250, 255};
+                DrawRectangle(px, py, body, body,
+                    Color{static_cast<unsigned char>(c.r * robot_bright),
+                          static_cast<unsigned char>(c.g * robot_bright),
+                          static_cast<unsigned char>(c.b * robot_bright), 255});
+            }
             if (r.carrying) {
                 DrawCircle(px + body - 4, py + 4, 4.0f, {255, 225, 120, 255});
+            }
+            // Battery bar (blue, 0-100%)
+            {
+                const int bar_w = 3;
+                const int bar_h = body;
+                const int bar_x = px + body + 2;
+                const int bar_y = py;
+                const float pct = static_cast<float>(r.battery) / 65535.0f;
+                const int fill_h = static_cast<int>(bar_h * pct);
+                DrawRectangle(bar_x, bar_y, bar_w, bar_h, {30, 30, 50, 255});
+                DrawRectangle(bar_x, bar_y + (bar_h - fill_h), bar_w, fill_h, {80, 160, 255, 255});
+            }
+            // Solar panel indicator (black square with blue # on robot)
+            if (r.solar_panel_deployed) {
+                const int sq = 10;
+                const int sq_x = px + (body - sq) / 2;
+                const int sq_y = py + (body - sq) / 2;
+                DrawRectangle(sq_x, sq_y, sq, sq, {20, 20, 25, 255});
+                DrawRectangleLines(sq_x, sq_y, sq, sq, {60, 80, 120, 255});
+                const Color blue = {80, 140, 220, 255};
+                const int m = 2;
+                const int c = sq / 2;
+                DrawLine(sq_x + m, sq_y + c, sq_x + sq - m, sq_y + c, blue);
+                DrawLine(sq_x + m, sq_y + c + 2, sq_x + sq - m, sq_y + c + 2, blue);
+                DrawLine(sq_x + c - 1, sq_y + m, sq_x + c - 1, sq_y + sq - m, blue);
+                DrawLine(sq_x + c + 1, sq_y + m, sq_x + c + 1, sq_y + sq - m, blue);
             }
             if (r.scan_busy) {
                 const int min_off = -(r.scan_side / 2);
@@ -420,27 +524,34 @@ int main(int argc, char** argv) {
         DrawText(line, ui_x, 58, 18, snap.ok ? GREEN : RED);
         std::snprintf(line, sizeof(line), "CPU Hz: %.1f", snap.cpu_hz);
         DrawText(line, ui_x, 84, 18, {131, 233, 169, 255});
-        DrawText("Admin keys:", ui_x, 120, 18, RAYWHITE);
-        DrawText("R reset simulation (keep programs)", ui_x, 146, 16, {190, 196, 215, 255});
-        DrawText("I place random items (+20)", ui_x, 168, 16, {190, 196, 215, 255});
-        DrawText("K reset all scores", ui_x, 190, 16, {190, 196, 215, 255});
-        DrawText("+/- change CPU frequency", ui_x, 212, 16, {190, 196, 215, 255});
-        DrawText("F follow selected robot", ui_x, 234, 16, {190, 196, 215, 255});
-        DrawText("World nav: wheel zoom, middle-drag/WASD pan", ui_x, 258, 16, {190, 196, 215, 255});
+        std::snprintf(line, sizeof(line), "Daylight: %d/255", snap.daylight);
+        DrawText(line, ui_x, 108, 16, {255, 220, 150, 255});
+        const int clock_h = static_cast<int>(snap.time_of_day) % 24;
+        const int clock_m = static_cast<int>((snap.time_of_day - std::floor(snap.time_of_day)) * 60.0f);
+        std::snprintf(line, sizeof(line), "Time: %02d:%02d (24h)", clock_h, clock_m);
+        DrawText(line, ui_x, 128, 16, {255, 220, 150, 255});
+        DrawText("Admin keys:", ui_x, 148, 18, RAYWHITE);
+        DrawText("R reset simulation (keep programs)", ui_x, 174, 16, {190, 196, 215, 255});
+        DrawText("I place random items (+20)", ui_x, 196, 16, {190, 196, 215, 255});
+        DrawText("K reset all scores", ui_x, 218, 16, {190, 196, 215, 255});
+        DrawText("+/- change CPU frequency", ui_x, 240, 16, {190, 196, 215, 255});
+        DrawText("F follow selected robot", ui_x, 262, 16, {190, 196, 215, 255});
+        DrawText("World nav: wheel zoom, middle-drag/WASD pan", ui_x, 286, 16, {190, 196, 215, 255});
 
-        int y = 298;
+        int y = 326;
         DrawText("Robots:", ui_x, y, 18, RAYWHITE);
         y += 24;
         for (const RobotView& r : snap.robots) {
             std::snprintf(
                 line,
                 sizeof(line),
-                "R%02d user=%s pos=(%d,%d)%s score=%d",
+                "R%02d user=%s pos=(%d,%d)%s%s score=%d",
                 r.robot_id,
                 r.user_id.c_str(),
                 r.x,
                 r.y,
                 r.carrying ? " carry" : "",
+                r.sleeping ? " sleep" : "",
                 r.score
             );
             DrawText(line, ui_x, y, 14, r.robot_id == active_robot_id ? YELLOW : LIGHTGRAY);

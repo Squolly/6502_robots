@@ -38,14 +38,14 @@ uint8_t roll_item_value() noexcept {
 
 void World::add_placeholder_items() noexcept {
     items_.clear();
-    items_.push_back({GridPos{3, 3}, false, 1});
-    items_.push_back({GridPos{10, 6}, false, 1});
-    items_.push_back({GridPos{15, 20}, false, 1});
-    items_.push_back({GridPos{22, 14}, false, 1});
-    items_.push_back({GridPos{30, 10}, false, 1});
-    items_.push_back({GridPos{35, 24}, false, 1});
-    items_.push_back({GridPos{42, 5}, false, 1});
-    items_.push_back({GridPos{45, 27}, false, 1});
+    items_.push_back({GridPos{3, 3}, false, -1, 1});
+    items_.push_back({GridPos{10, 6}, false, -1, 1});
+    items_.push_back({GridPos{15, 20}, false, -1, 1});
+    items_.push_back({GridPos{22, 14}, false, -1, 1});
+    items_.push_back({GridPos{30, 10}, false, -1, 1});
+    items_.push_back({GridPos{35, 24}, false, -1, 1});
+    items_.push_back({GridPos{42, 5}, false, -1, 1});
+    items_.push_back({GridPos{45, 27}, false, -1, 1});
 }
 
 void World::clear_items() noexcept {
@@ -81,7 +81,7 @@ void World::add_random_items(int count, const std::vector<Robot*>& robots, uint3
 
     const int take = std::min(count, static_cast<int>(free_cells.size()));
     for (int i = 0; i < take; ++i) {
-        items_.push_back({free_cells[static_cast<size_t>(i)], false, roll_item_value()});
+        items_.push_back({free_cells[static_cast<size_t>(i)], false, -1, roll_item_value()});
     }
 }
 
@@ -278,6 +278,37 @@ std::vector<Item>::iterator World::find_carried_item() noexcept {
     return std::find_if(items_.begin(), items_.end(), [](const Item& item) { return item.carried; });
 }
 
+std::vector<Item>::iterator World::find_carried_item_for_robot(int robot_id) noexcept {
+    return std::find_if(items_.begin(), items_.end(),
+        [robot_id](const Item& item) { return item.carried && item.carried_by_robot_id == robot_id; });
+}
+
+void World::release_carried_item_for_robot(int robot_id, const std::vector<Robot*>& robots) noexcept {
+    auto it = find_carried_item_for_robot(robot_id);
+    if (it == items_.end()) {
+        return;
+    }
+    ensure_rng_seeded();
+    std::vector<GridPos> free_cells;
+    free_cells.reserve(static_cast<size_t>(std::max(0, width_)) * static_cast<size_t>(std::max(0, height_)));
+    for (int y = 0; y < height_; ++y) {
+        for (int x = 0; x < width_; ++x) {
+            const GridPos p{x, y};
+            if (has_free_item_at(p) || has_any_robot_at(robots, p, -1)) {
+                continue;
+            }
+            free_cells.push_back(p);
+        }
+    }
+    if (free_cells.empty()) {
+        return;
+    }
+    const size_t j = static_cast<size_t>(random_int(static_cast<int>(free_cells.size())));
+    it->pos = free_cells[j];
+    it->carried = false;
+    it->carried_by_robot_id = -1;
+}
+
 bool World::is_score_drop_zone(GridPos p) const noexcept {
     return p.y == 0 && p.x >= 0 && p.x < 5;
 }
@@ -400,6 +431,27 @@ void World::update(std::vector<Robot*>& robots) noexcept {
 
         const RobotCommand cmd = robot->consume_command();
 
+        // FUNCTION command: 0=deploy solar panel, 1=stow solar panel, 2=sleep, 3=wake (always process)
+        if (cmd.function) {
+            if (cmd.function_arg == 0) {
+                robot->set_solar_panel_deployed(true);
+            } else if (cmd.function_arg == 1) {
+                robot->set_solar_panel_deployed(false);
+            } else if (cmd.function_arg == 2) {
+                robot->set_sleeping(true);
+            } else if (cmd.function_arg == 3) {
+                robot->set_sleeping(false);
+            }
+            robot->clear_command_bits(mmio::CmdFunction);
+        }
+
+        // When solar panel deployed, skip move/grab/drop/write
+        if (robot->is_solar_panel_deployed()) {
+            robot->set_status(status);
+            robot->sync_state_to_mmio();
+            continue;
+        }
+
         if (cmd.move) {
             if (!try_move(*robot, robots, cmd.direction)) {
                 status |= 1u << 0;
@@ -416,6 +468,7 @@ void World::update(std::vector<Robot*>& robots) noexcept {
                 status |= 1u << 1;
             } else {
                 item->carried = true;
+                item->carried_by_robot_id = robot->id();
                 robot->set_carrying(true);
             }
             robot->clear_command_bits(mmio::CmdGrab);
@@ -425,7 +478,7 @@ void World::update(std::vector<Robot*>& robots) noexcept {
             if (!robot->is_carrying() || find_free_item_at(robot->position()) != nullptr) {
                 status |= 1u << 2;
             } else {
-                const auto carried_it = find_carried_item();
+                const auto carried_it = find_carried_item_for_robot(robot->id());
                 if (carried_it == items_.end()) {
                     status |= 1u << 2;
                     robot->clear_command_bits(mmio::CmdDrop);
@@ -445,6 +498,7 @@ void World::update(std::vector<Robot*>& robots) noexcept {
                     add_random_items(1, robots, spawn_rng_);
                 } else {
                     carried_it->carried = false;
+                    carried_it->carried_by_robot_id = -1;
                     carried_it->pos = robot->position();
                 }
             }

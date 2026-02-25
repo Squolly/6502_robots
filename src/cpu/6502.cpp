@@ -82,6 +82,36 @@ void CPU6502<TBus>::dump_registers() noexcept {
     std::cout << "S: " << std::hex << std::setw(2) << std::setfill('0') << (int)reg.S << std::endl;
 }
 
+template <typename TBus>
+void CPU6502<TBus>::trigger_low_voltage_interrupt(uint16_t handler_addr) noexcept {
+    // Similar to 6502 IRQ: push PC and status, set I flag, jump to handler
+    // Push PC high byte
+    push(static_cast<uint8_t>((reg.PC >> 8) & 0xFF));
+    // Push PC low byte
+    push(static_cast<uint8_t>(reg.PC & 0xFF));
+    // Push status register: B flag clear, U flag set
+    uint8_t p_stack = (reg.P & ~Flag::B) | Flag::U;
+    push(p_stack);
+    // Disable interrupts
+    set_flag(Flag::I, true);
+    // Jump to handler
+    reg.PC = handler_addr;
+    // Consume some cycles for the interrupt (similar to BRK/IRQ)
+    tick(7);
+}
+
+template <typename TBus>
+void CPU6502<TBus>::trigger_wake_interrupt(uint16_t handler_addr) noexcept {
+    // Same pattern as low-voltage interrupt
+    push(static_cast<uint8_t>((reg.PC >> 8) & 0xFF));
+    push(static_cast<uint8_t>(reg.PC & 0xFF));
+    uint8_t p_stack = (reg.P & ~Flag::B) | Flag::U;
+    push(p_stack);
+    set_flag(Flag::I, true);
+    reg.PC = handler_addr;
+    tick(7);
+}
+
 // Explicit instantiation for Bus
 template class CPU6502<Bus>;
 

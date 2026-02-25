@@ -1,5 +1,11 @@
 {
-  "scribbles": {
-    "render_mode": "text"
-  }
+  "scribbles": { "render_mode": "text" },
+  "solar_panel": { "charge_per_second": 2000 },
+  "day_night": {
+    "day_length_seconds": 300,
+    "day_duration_seconds": 150,
+    "night_duration_seconds": 150,
+    "transition_seconds": 30
+  },
+  "wake": { "interval_seconds": 10 }
 }

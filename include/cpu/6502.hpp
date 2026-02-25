@@ -58,6 +58,12 @@ class CPU6502 {
         void page_crossed(); 
         void step() noexcept;
 
+        // Trigger low-voltage interrupt: jump to custom handler at handler_addr
+        void trigger_low_voltage_interrupt(uint16_t handler_addr) noexcept;
+
+        // Trigger wake interrupt: jump to custom handler at handler_addr (same pattern as low-voltage)
+        void trigger_wake_interrupt(uint16_t handler_addr) noexcept;
+
     private: 
         TBus* _bus = nullptr;
         uint64_t _cycles = 0;
