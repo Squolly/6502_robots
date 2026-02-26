@@ -60,5 +60,6 @@ ensureColumn("robots", "color_hex", "TEXT");
 ensureColumn("robots", "score", "INTEGER NOT NULL DEFAULT 0");
 ensureColumn("robots", "last_upload_status", "TEXT");
 ensureColumn("robots", "last_upload_at", "TEXT");
+ensureColumn("robots", "tiny_bot_type", "TEXT");
 
 export { dataRoot };

@@ -190,9 +190,9 @@ SnapshotView parse_snapshot(const std::string& json) {
     if (robots_arr != std::string::npos && robots_end != std::string::npos && robots_end > robots_arr) {
         const std::string robots = json.substr(robots_arr, robots_end - robots_arr);
         const std::regex robot_re(
-            "\\{\"user_id\":\"([^\"]*)\",\"robot_id\":(-?\\d+),\"x\":(-?\\d+),\"y\":(-?\\d+),\"carrying\":(true|false),"
-            "\"solar_panel_deployed\":(true|false),\"sleeping\":(true|false),\"status\":(-?\\d+),\"battery\":(-?\\d+),\"scan_busy\":(true|false),\"scan_side\":(-?\\d+),\"score\":(-?\\d+),\"pc\":(-?\\d+),\"a\":(-?\\d+),\"xreg\":(-?\\d+),\"yreg\":"
-            "(-?\\d+),\"p\":(-?\\d+),\"s\":(-?\\d+)(?:,\"status_history\":\\[[^\\]]*\\])?\\}"
+            "\\{\"user_id\":\"([^\"]*)\",\"robot_id\":(-?\\d+),\"x\":(-?\\d+),\"y\":(-?\\d+),"
+            "\"carrying\":(true|false),\"solar_panel_deployed\":(true|false),\"sleeping\":(true|false),\"status\":(-?\\d+),\"battery\":(-?\\d+),\"scan_busy\":(true|false),\"scan_side\":(-?\\d+),\"score\":(-?\\d+),\"pc\":(-?\\d+),\"a\":(-?\\d+),\"xreg\":(-?\\d+),\"yreg\":"
+            "(-?\\d+),\"p\":(-?\\d+),\"s\":(-?\\d+)(?:,\"status_history\":\\[[^\\]]*\\])?(?:,\"has_tiny_bot\":(?:true|false))?\\}"
         );
         for (std::sregex_iterator it(robots.begin(), robots.end(), robot_re), end; it != end; ++it) {
             RobotView r{};

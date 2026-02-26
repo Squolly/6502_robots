@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/server.ts",
-    "dev:lan": "BACKEND_HOST=0.0.0.0 BACKEND_PORT=8081 tsx watch src/server.ts",
+    "dev": "node --max-old-space-size=4096 ./node_modules/tsx/dist/cli.mjs watch src/server.ts",
+    "dev:lan": "BACKEND_HOST=0.0.0.0 BACKEND_PORT=8081 node --max-old-space-size=4096 ./node_modules/tsx/dist/cli.mjs watch src/server.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "test": "tsx src/selftest.ts"

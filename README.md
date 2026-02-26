@@ -189,6 +189,18 @@ Robots can deploy a solar panel to charge their battery. Configure the charge ra
 - Stow: set `FF64=1`, set `FF01` bit4. Robot returns to normal operation.
 - Solar charging is scaled by daylight (0xFF18): at night no charge, at day full rate.
 
+## Start cash (Roboeuros)
+
+Set the initial score for every robot in `robots_config.json`:
+
+```json
+{
+  "start_cash": 10
+}
+```
+
+- `start_cash`: Initial Roboeuros for new robots, and the value used when scores are reset (default: 0).
+
 ## Day-night cycle config
 
 Configure the day-night cycle in `robots_config.json`:

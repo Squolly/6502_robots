@@ -35,6 +35,8 @@ static volatile u8* const REG_CARRYING = (u8*)0xFF14;
 static volatile u8* const REG_ITEM_HERE = (u8*)0xFF15;
 static volatile u8* const REG_BATTERY_LO = (u8*)0xFF16;
 static volatile u8* const REG_BATTERY_HI = (u8*)0xFF17;
+static volatile u8* const REG_SCORE_LO = (u8*)0xFF26;
+static volatile u8* const REG_SCORE_HI = (u8*)0xFF27;
 static volatile u8* const REG_LOW_BATTERY_HANDLER_LO = (u8*)0xFFF0;
 static volatile u8* const REG_LOW_BATTERY_HANDLER_HI = (u8*)0xFFF1;
 static volatile u8* const REG_LOW_BATTERY_THRESHOLD_LO = (u8*)0xFFF2;
@@ -56,6 +58,7 @@ static volatile u8* const REG_SCAN_TIMEOUT = (u8*)0xFF34;
 static volatile u8* const REG_DEBUG = (u8*)0xFF40;
 static volatile u8* const REG_ARG = (u8*)0xFF60;
 static volatile u8* const REG_FUNCTION_ARG = (u8*)0xFF64;
+static volatile u8* const REG_RETURN = (u8*)0xFF70;
 
 
 static u8 state; 
@@ -128,6 +131,8 @@ u8 tmp_1;
 u8 tmp_2; 
 u8 scan = 0; 
 u8 exit_x = 0; 
+u8 tiny_bot_status = 1; 
+u8 tiny_bot_state = 0; 
 
 // we currently do not know of an item 
 static void search_item(void) {
@@ -402,6 +407,38 @@ static void wake_up_handler(void) {
     __asm__("rti");
 }
 
+/* Position-independent tiny bot code using hardcoded MMIO at 0x1F00.
+   Main robot uses 0xFF00; tiny bot's 8K space maps 0xFF00 -> 0x1F00.
+   Compiled C would use _REG_DIR/_REG_CMD from RODATA (wrong addresses in tiny bot). */
+static const u8 tiny_bot_code[] = {
+    /* Move 10 steps right, then 10 left, repeat forever */
+    0xA2, 0x0A,             /* right_loop: LDX #10 */
+    0xA9, 0x02, 0x8D, 0x00, 0x1F,  /* LDA #2, STA $1F00 (DIR_RIGHT) */
+    0xA9, 0x01, 0x8D, 0x01, 0x1F,  /* LDA #1, STA $1F01 (CMD_MOVE) */
+    0xAD, 0x01, 0x1F, 0xD0, 0xFB,  /* wait: LDA $1F01, BNE wait */
+    0xCA, 0xD0, 0xEC,             /* DEX, BNE right_loop */
+    0xA2, 0x0A,             /* left_loop: LDX #10 */
+    0xA9, 0x04, 0x8D, 0x00, 0x1F,  /* LDA #4, STA $1F00 (DIR_LEFT) */
+    0xA9, 0x01, 0x8D, 0x01, 0x1F,  /* LDA #1, STA $1F01 (CMD_MOVE) */
+    0xAD, 0x01, 0x1F, 0xD0, 0xFB,  /* wait: LDA $1F01, BNE wait */
+    0xCA, 0xD0, 0xEC,             /* DEX, BNE left_loop */
+    0x4C, 0x00, 0x02,             /* JMP $0200 (restart) */
+};
+
+void write_tiny_bot_memory(void) {
+    int i;
+    const int code_len = (int)(sizeof(tiny_bot_code) / sizeof(tiny_bot_code[0]));
+    /* FUNCTION 5 = write byte to tiny bot memory. Args: FF60=addr_lo, FF61=addr_hi, FF62=byte */
+    *REG_FUNCTION_ARG = 5;
+    for (i = 0; i < code_len; i++) {
+        unsigned short addr = 0x0200 + (unsigned short)i;
+        REG_ARG[0] = (u8)(addr & 0xFF);
+        REG_ARG[1] = (u8)(addr >> 8);
+        REG_ARG[2] = tiny_bot_code[i];
+        *REG_CMD = CMD_FUNCTION;
+    }
+}
+
 int main(void) {
   stall = 0; 
   rand_target_search_x = REG_RAND[0]; 
@@ -426,18 +463,67 @@ int main(void) {
   __asm__("cli");   /* Enable interrupts - required or low voltage never fires */
 
   for (;;) {
-    // just write to current position 
-    REG_ARG[0] = '0' + state; 
-    REG_ARG[1] = REG_RAND[0]; 
-    REG_ARG[2] = REG_RAND[1]; 
-    REG_ARG[3] = REG_RAND[0] + REG_RAND[1] + REG_RAND[0]; 
-    *REG_CMD = CMD_WRITE; 
-    // check state 
-    REG_DEBUG[5] = state;
+    /* Tiny bot logic first - must run before CMD_WRITE so deploy/buy isn't overwritten */
+    if(tiny_bot_status == 0) {
+        /* money >= 5 (DumbBot price)? score is 16-bit: LO | (HI<<8) */
+        if((*REG_SCORE_LO | (*REG_SCORE_HI << 8)) >= 5u) {
+            // buy tiny bot
+            *REG_FUNCTION_ARG = 8;
+            REG_ARG[0] = 1;
+            *REG_CMD = CMD_FUNCTION;
+            while (*REG_CMD & CMD_FUNCTION) { }
+            if(*REG_RETURN == 0) { // 0 == success
+                tiny_bot_status = 1;
+            }
+        }
+    }
+    else if(tiny_bot_status == 1) {
+        /* deploy tiny bot (spawns if needed, then releases into world). FF70: 0=ok, 1=fail */
+        *REG_FUNCTION_ARG = 6;
+        *REG_CMD = CMD_FUNCTION;
+        while (*REG_CMD & CMD_FUNCTION) { }
+        if (*REG_RETURN == 0) tiny_bot_status = 3;
+        /* else stay at 1 and retry next iteration */
+    }
+    else if(tiny_bot_status >= 3) {
+        /* deployed, send move command to DumbBot (DIR_DOWN=3) */
+        *REG_FUNCTION_ARG = 7;
+        if(tiny_bot_state < 10) {
+            REG_ARG[0] = 3;
+        }
+        else if(tiny_bot_state < 20) {
+            REG_ARG[0] = 2;
+        }
+        else if(tiny_bot_state < 30) {
+            REG_ARG[0] = 1;
+        }
+        else if(tiny_bot_state < 40) {
+            REG_ARG[0] = 4;
+        }
+        *REG_CMD = CMD_FUNCTION;
+        while (*REG_CMD & CMD_FUNCTION) { }  /* wait so command is processed before CMD_WRITE overwrites */
+        tiny_bot_state++;
+        if(tiny_bot_state > 40) {
+            tiny_bot_state = 0;
+        }
+    }
 
-    // battery in last DEBUG 
-    REG_DEBUG[10] = *REG_BATTERY_LO; 
-    REG_DEBUG[11] = *REG_BATTERY_HI; 
+    // show tiny bot status in DEBUG
+    REG_DEBUG[3] = tiny_bot_status; 
+
+    /* Scribble and debug */
+    REG_ARG[0] = '0' + state;
+    REG_ARG[1] = REG_RAND[0];
+    REG_ARG[2] = REG_RAND[1];
+    REG_ARG[3] = REG_RAND[0] + REG_RAND[1] + REG_RAND[0];
+    *REG_CMD = CMD_WRITE;
+    REG_DEBUG[5] = state;
+    REG_DEBUG[10] = *REG_BATTERY_LO;
+    REG_DEBUG[11] = *REG_BATTERY_HI;
+    REG_DEBUG[12] = *REG_SCORE_LO;
+    REG_DEBUG[13] = *REG_SCORE_HI;
+    REG_DEBUG[14] = tiny_bot_status;  /* 0=no buy, 1=need deploy, 3=deployed */
+    REG_DEBUG[15] = *REG_RETURN;      /* last syscall return (buy/deploy) */
 
     if (*REG_DAYLIGHT < 100) {
       /* Night: sleep to save battery; wake interrupt will resume us */

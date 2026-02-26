@@ -1,5 +1,6 @@
 #include "cpu/6502.hpp"
 #include "cpu/bus.hpp"
+#include "cpu/tiny_bus.hpp"
 
 #include <iostream>
 #include <iomanip>
@@ -43,8 +44,7 @@ inline void CPU6502<TBus>::write(uint16_t addr, uint8_t value) noexcept {
 
 template <typename TBus>
 const std::array<typename CPU6502<TBus>::Entry, 256>& CPU6502<TBus>::table() noexcept {
-    // One instance, internal linkage, compile-time initialized
-    static constexpr auto kTable = cpu6502_detail::make_table();
+    static constexpr auto kTable = cpu6502_detail_impl<TBus>::make_table();
     return kTable;
 }
 
@@ -112,6 +112,7 @@ void CPU6502<TBus>::trigger_wake_interrupt(uint16_t handler_addr) noexcept {
     tick(7);
 }
 
-// Explicit instantiation for Bus
+// Explicit instantiation for Bus and TinyBus
 template class CPU6502<Bus>;
+template class CPU6502<TinyBus>;
 

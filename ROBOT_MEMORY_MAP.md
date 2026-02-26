@@ -33,6 +33,8 @@ This document describes the robot control/status interface mapped into the last 
 | `0xFF23` | `TIMER_MS_3` | R | 32-bit millisecond timer, little-endian byte 3 (MSB). |
 | `0xFF24` | `RAND_0` | R | Random byte, refreshed each CPU instruction. |
 | `0xFF25` | `RAND_1` | R | Random byte, refreshed each CPU instruction. |
+| `0xFF26` | `SCORE_LO` | R | Roboeuros (score) low byte. 16-bit value, little-endian. |
+| `0xFF27` | `SCORE_HI` | R | Roboeuros (score) high byte. |
 | `0xFF30` | `SCAN_CONTROL` | R/W | Scanner control: `bit0=start scan` (one-shot). |
 | `0xFF31` | `SCAN_STATUS` | R | Scanner status: `bit0=busy`, `bit1=ready`. |
 | `0xFF32` | `SCAN_RANGE` | R | Effective scan side length in tiles. Fixed to `7` (writes ignored by world logic). |
@@ -41,6 +43,7 @@ This document describes the robot control/status interface mapped into the last 
 | `0xFF35` | `SCAN_REMAIN_HI` | R | Remaining scan latency countdown high byte. |
 | `0xFF60 - 0xFF6F` | `SYS_ARG0..SYS_ARGF` | R/W | General syscall argument registers. |
 | `0xFF64` | `FUNCTION_ARG` | R/W | For FUNCTION command: `0`=deploy solar panel, `1`=stow solar panel, `2`=sleep, `3`=wake. |
+| `0xFF70` | `SYS_RETURN` | R/W | General syscall return value. `0`=success, non-zero=error code. Written by syscall handlers. |
 
 ## Command bits (`0xFF01`)
 
@@ -65,6 +68,12 @@ This document describes the robot control/status interface mapped into the last 
     - `1` = stow solar panel (return to normal operation)
     - `2` = sleep (CPU halts, no battery consumption; wake interrupt can resume)
     - `3` = wake (clear sleep state)
+    - `4` = legacy no-op (spawn is now implicit in deploy)
+    - `5` = write byte to tiny bot memory (only when contained, SimpleBot). Args: `FF60`=addr_lo, `FF61`=addr_hi, `FF62`=byte
+    - `6` = deploy tiny bot. If owned but not yet spawned: creates and deploys. If contained or picked up: releases into world. `FF70`: 0=ok, 1=no tiny to deploy (buy first).
+    - `7` = send command to DumbBot (only when DumbBot deployed). Args: `FF60`=cmd (1=up,2=right,3=down,4=left,5=grab,6=drop,7=write), `FF61`=ch, `FF62`=r, `FF63`=g, `FF65`=b (for write)
+    - `8` = buy tiny bot. Args: `FF60`=type (1=DumbBot 5€, 2=SimpleBot 25€, 3=ForkBot 100€). `FF70`=return: 0=ok, 1=insufficient Roboeuros, 2=invalid type, 3=already own.
+    - `9` = sell tiny bot. Args: `FF60`=ignored (reused). `FF70`=return: 0=ok, 4=nothing to sell. Full refund (5/25/100€).
 
 ## Status bits (`0xFF02`)
 
@@ -75,7 +84,12 @@ This document describes the robot control/status interface mapped into the last 
 - `bit2` (`0x04`) `DROP_FAILED`
   - Set when drop could not be performed.
 
-`STATUS` reflects the latest world update result for that robot.
+`STATUS` reflects the latest world update result for that robot. For function syscalls (buy/sell), check `FF70` (SYS_RETURN) instead.
+
+## Function syscall convention
+
+- **Arguments**: `FF60`–`FF6F` (SYS_ARG0..SYS_ARGF) are reused per function. Each function documents which args it uses.
+- **Return value**: `FF70` (SYS_RETURN) is the general return register for function syscalls. `0` = success, non-zero = error code. Future functions will use this register consistently.
 
 ## Position registers (16-bit)
 
@@ -94,6 +108,12 @@ This document describes the robot control/status interface mapped into the last 
 ## Random registers (`0xFF24 - 0xFF25`)
 
 - `RAND_0` and `RAND_1` are pseudo-random bytes.
+
+## Score (Roboeuros) (`0xFF26 - 0xFF27`)
+
+- Read-only. Current Roboeuros (score) for this robot.
+- 16-bit little-endian: `score = SCORE_LO | (SCORE_HI << 8)`.
+- Updated each world tick. Used for buying tiny bot tiers and highscores.
 - They are refreshed after each CPU instruction step.
 - Useful for randomized robot behavior without custom RNG code.
 
@@ -204,3 +224,51 @@ Robots can enter a sleep state to halt the CPU and stop battery consumption:
 - Dropping a carried item on a score drop zone removes that item from the simulation and increments the robot/player score by the item's value (`1` or `2`).
 - Item values are assigned on spawn: 90% chance value `1`, 10% chance value `2`.
 - If all world items are gone (no non-carried items and no robot currently carrying), `20` new items are spawned automatically.
+
+## ROBOT_MODE (`0xFF66`)
+
+- Read-only. `0` = parent (main robot), `1` = child (ForkBot). Used by ForkBot to branch after fork.
+
+## Tiny Bot
+
+Main robots can spawn a single **tiny bot** sub-robot. Three types: DumbBot (command-driven), SimpleBot (6502+64KB, VM later), ForkBot (full fork). Tiny bots do not collide with their owner.
+
+### Tiny bot lifecycle
+
+1. **Not spawned**: Initial state. No tiny bot exists.
+2. **Contained**: After FUNCTION 4 (spawn). Tiny bot exists at parent position, inactive. Parent can write memory via FUNCTION 5.
+3. **Deployed**: After FUNCTION 6 (release). Tiny bot runs in the world, active.
+4. **Picked up**: Parent GRABs deployed tiny at same position. Tiny stored, inactive. FUNCTION 6 re-releases.
+
+### Tiny bot memory map (8K, address wrapping)
+
+- All addresses wrap: `phys_addr = addr & 0x1FFF`
+- RAM: `0x0000 - 0x1FFF` (8K)
+- Scan page: `0x1E00 - 0x1EFF` (wraps from 0xFE00)
+- MMIO base: `0x1F00 - 0x1FFF` (wraps from 0xFF00)
+- Start PC: `0x0200`
+
+### Tiny bot MMIO (base 0x1F00)
+
+Same register layout as main robot, but at `0x1F00 + reg`:
+
+| Address | Name | Description |
+|---------|------|-------------|
+| `0x1F00` | MOVE_DIRECTION | Same as main |
+| `0x1F01` | COMMAND | Same as main |
+| `0x1F02` | STATUS | Same as main |
+| ... | ... | Same offsets as main robot MMIO |
+
+### Tiny bot scan page (0x1E00)
+
+- `0x1E00`: count N
+- `0x1E01...`: entries (same format as main)
+- Max write pointer clamped to `0x1EFC` (4 bytes per entry)
+
+### FUNCTION 5 (write) arguments
+
+- `FF60` = target address low byte
+- `FF61` = target address high byte
+- `FF62` = byte value to write
+
+Only valid when tiny bot is **contained**.

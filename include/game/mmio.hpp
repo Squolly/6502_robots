@@ -28,6 +28,8 @@ constexpr uint16_t kTimerMs2 = 0x22;      // byte 2
 constexpr uint16_t kTimerMs3 = 0x23;      // byte 3 (MSB)
 constexpr uint16_t kRand0 = 0x24;         // random byte, refreshed every CPU instruction
 constexpr uint16_t kRand1 = 0x25;         // random byte, refreshed every CPU instruction
+constexpr uint16_t kScoreLo = 0x26;       // read-only: Roboeuros (score) low byte, 16-bit little-endian
+constexpr uint16_t kScoreHi = 0x27;       // read-only: Roboeuros (score) high byte
 constexpr uint16_t kScanControl = 0x30;       // bit0: start scan (one-shot)
 constexpr uint16_t kScanStatus = 0x31;        // bit0: busy, bit1: ready
 constexpr uint16_t kScanRange = 0x32;         // side length (default 7, clamp 1..16)
@@ -50,11 +52,13 @@ constexpr uint16_t kSysArgC = 0x6C;
 constexpr uint16_t kSysArgD = 0x6D;
 constexpr uint16_t kSysArgE = 0x6E;
 constexpr uint16_t kSysArgF = 0x6F;
+constexpr uint16_t kSysReturn = 0x70;  // General syscall return value (0=success, non-zero=error code)
 constexpr uint16_t kWriteChar = kSysArg0;
 constexpr uint16_t kWriteR = kSysArg1;
 constexpr uint16_t kWriteG = kSysArg2;
 constexpr uint16_t kWriteB = kSysArg3;
 constexpr uint16_t kFunctionArg = kSysArg4;
+constexpr uint16_t kRobotMode = 0x66;
 
 } // namespace reg
 

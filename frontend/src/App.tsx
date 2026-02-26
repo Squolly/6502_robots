@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 type RobotSnap = {
-  user_id: string;
+  user_id?: string;
   player_name?: string;
   robot_id: number;
+  owner_id?: number;
+  is_tiny?: boolean;
+  has_tiny_bot?: boolean;
+  tiny_bot_type?: "DumbBot" | "SimpleBot" | "ForkBot";
   x: number;
   y: number;
   carrying: boolean;
@@ -84,6 +88,8 @@ type MemoryResp = {
   trail: number[];
 };
 
+type TinyBotType = "DumbBot" | "SimpleBot" | "ForkBot" | null;
+
 type MyRobotMeta = {
   userId: number;
   username: string;
@@ -92,6 +98,7 @@ type MyRobotMeta = {
   score: number;
   lastUploadStatus: string;
   lastUploadAt: string | null;
+  tinyBotType?: TinyBotType;
 };
 
 type HighscoreEntry = {
@@ -236,6 +243,8 @@ export function App() {
       return;
     }
     void refreshMyRobotMeta();
+    const timer = window.setInterval(() => void refreshMyRobotMeta(), 2000);
+    return () => window.clearInterval(timer);
   }, [loggedIn]);
 
   const worldCanvasSize = useMemo(() => ({ w: 960, h: 640 }), []);
@@ -442,10 +451,13 @@ export function App() {
       for (const robot of snap.robots) {
         if (robot.sleeping) continue;
         if ((robot.battery ?? 0) <= 0) continue;
-        const body = Math.max(4, tile - 6);
+        const isTiny = robot.is_tiny === true;
+        const body = isTiny ? Math.max(3, Math.floor(tile * 0.6)) : Math.max(4, tile - 6);
         const cx = offsetX + robot.x * tile + tile / 2;
         const cy = offsetY + robot.y * tile + tile / 2;
-        const base = robot.color_hex && /^#[0-9a-fA-F]{6}$/.test(robot.color_hex) ? robot.color_hex : "#78befa";
+        const base = robot.color_hex && /^#[0-9a-fA-F]{6}$/.test(robot.color_hex)
+          ? robot.color_hex
+          : isTiny ? "#5a9fd4" : "#78befa";
         const glowRadius = body + tile;
         const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, glowRadius);
         const rgb = base.match(/^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/);
@@ -463,12 +475,17 @@ export function App() {
     }
     // Second pass: draw robot bodies
     for (const robot of snap.robots) {
-      const px = offsetX + robot.x * tile + 3;
-      const py = offsetY + robot.y * tile + 3;
-      const body = Math.max(4, tile - 6);
+      const isTiny = robot.is_tiny === true;
+      const body = isTiny ? Math.max(3, Math.floor(tile * 0.6)) : Math.max(4, tile - 6);
+      const px = offsetX + robot.x * tile + (tile - body) / 2;
+      const py = offsetY + robot.y * tile + (tile - body) / 2;
       const cx = offsetX + robot.x * tile + tile / 2;
       const cy = offsetY + robot.y * tile + tile / 2;
-      const base = robot.color_hex && /^#[0-9a-fA-F]{6}$/.test(robot.color_hex) ? robot.color_hex : "#78befa";
+      const base = robot.color_hex && /^#[0-9a-fA-F]{6}$/.test(robot.color_hex)
+        ? robot.color_hex
+        : isTiny
+          ? "#5a9fd4"
+          : "#78befa";
       const m = base.match(/^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/);
       const r = m ? parseInt(m[1], 16) : 120;
       const g = m ? parseInt(m[2], 16) : 190;
@@ -487,6 +504,17 @@ export function App() {
         ctx.beginPath();
         ctx.arc(px + body - 4, py + 4, 4, 0, Math.PI * 2);
         ctx.fill();
+      }
+      if (!isTiny && robot.tiny_bot_type) {
+        const count = robot.tiny_bot_type === "DumbBot" ? 1 : robot.tiny_bot_type === "SimpleBot" ? 2 : 3;
+        const sq = Math.max(2, Math.floor(body * 0.18));
+        const gap = 1;
+        ctx.fillStyle = "#000";
+        for (let i = 0; i < count; i++) {
+          const sqX = px + 2 + i * (sq + gap);
+          const sqY = py + body - sq - 2;
+          ctx.fillRect(sqX, sqY, sq, sq);
+        }
       }
       // Battery bar (green→yellow→red, transparent background)
       {
@@ -546,7 +574,11 @@ export function App() {
         const sy = offsetY + (robot.y + minOff) * tile;
         ctx.fillRect(sx, sy, tile * side, tile * side);
       }
-      const label = robot.display_name?.trim().length ? robot.display_name : `R${robot.robot_id}`;
+      const label = robot.display_name?.trim().length
+        ? robot.display_name
+        : isTiny
+          ? `Tiny(R${robot.owner_id ?? "?"})`
+          : `R${robot.robot_id}`;
       ctx.font = "12px Segoe UI";
       const tw = ctx.measureText(label).width;
       const tx = px + body * 0.5 - tw * 0.5;
@@ -641,6 +673,24 @@ export function App() {
     const data = (await res.json()) as { ok: boolean; error?: string };
     if (!data.ok) {
       setError(data.error ?? "failed to update robot metadata");
+      return;
+    }
+    await refreshMyRobotMeta();
+  }
+
+  async function buyTinyBot(type: "DumbBot" | "SimpleBot" | "ForkBot"): Promise<void> {
+    if (!loggedIn) {
+      return;
+    }
+    setError("");
+    const res = await fetch("/api/buy-tiny-bot", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ type })
+    });
+    const data = (await res.json()) as { ok: boolean; error?: string; newScore?: number };
+    if (!data.ok) {
+      setError(data.error ?? "purchase failed");
       return;
     }
     await refreshMyRobotMeta();
@@ -778,7 +828,12 @@ export function App() {
               <input type="color" value={editColor} onChange={(e) => setEditColor(e.target.value)} />
             </label>
             <button onClick={() => void saveMyRobotMeta()}>Save name and color</button>
-            <p className="status">Score: {myMeta?.score ?? 0}</p>
+            <p className="status">Roboeuros (€): {myMeta?.score ?? 0}</p>
+            <p className="status">
+              {myMeta?.tinyBotType
+                ? `Tiny bot: ${myMeta.tinyBotType}`
+                : "Tiny bot: none (buy in shop)"}
+            </p>
             <p className="status">
               Upload status: {myMeta?.lastUploadStatus ?? "n/a"}
               {myMeta?.lastUploadAt ? ` (${new Date(myMeta.lastUploadAt).toLocaleTimeString()})` : ""}
@@ -841,6 +896,41 @@ export function App() {
             </label>
           </div>
         )}
+        {loggedIn && (
+          <div className="card">
+            <h2>Tiny Bot Shop</h2>
+            <p className="status">Roboeuros (€): {myMeta?.score ?? 0}</p>
+            <div className="robots">
+              <button
+                className="robotBtn"
+                disabled={(myMeta?.tinyBotType ?? null) !== null || (myMeta?.score ?? 0) < 5}
+                onClick={() => void buyTinyBot("DumbBot")}
+                title="Buy DumbBot (5€) – command-driven, no CPU"
+              >
+                DumbBot (5€)
+              </button>
+              <button
+                className="robotBtn"
+                disabled={
+                  (myMeta?.tinyBotType === "SimpleBot" || myMeta?.tinyBotType === "ForkBot") ||
+                  (myMeta?.score ?? 0) < 25
+                }
+                onClick={() => void buyTinyBot("SimpleBot")}
+                title="Buy SimpleBot (25€) – 6502 + 64KB, VM later"
+              >
+                SimpleBot (25€)
+              </button>
+              <button
+                className="robotBtn"
+                disabled={myMeta?.tinyBotType === "ForkBot" || (myMeta?.score ?? 0) < 100}
+                onClick={() => void buyTinyBot("ForkBot")}
+                title="Buy ForkBot (100€) – full fork of parent"
+              >
+                ForkBot (100€)
+              </button>
+            </div>
+          </div>
+        )}
         <div className="card">
           <h2>Robots</h2>
           <p>CPU Hz: {displaySnapshot.cpu_hz?.toFixed(1) ?? "-"}</p>
@@ -858,7 +948,7 @@ export function App() {
             {displaySnapshot.robots.map((r) => (
               <button key={r.robot_id} className="robotBtn" onClick={() => setActiveRobotId(r.robot_id)}>
                 R{String(r.robot_id).padStart(2, "0")} {r.display_name ?? `Robot ${r.user_id}`} pos=({r.x},{r.y}) PC=
-                {r.pc.toString(16)} score={r.score ?? 0}
+                {r.pc.toString(16)} €{r.score ?? 0}
               </button>
             ))}
           </div>
@@ -868,7 +958,7 @@ export function App() {
           <div className="robots">
             {highscores.map((entry, idx) => (
               <div key={`${entry.userId}-${idx}`} className="status">
-                #{idx + 1} {entry.displayName} ({entry.username}) - {entry.score}
+                #{idx + 1} {entry.displayName} ({entry.username}) - {entry.score}€
               </div>
             ))}
             {highscores.length === 0 && <p className="status">No scores yet.</p>}
@@ -881,7 +971,7 @@ export function App() {
             <>
               <p>Name: {selectedRobot.display_name ?? `Robot ${selectedRobot.user_id}`}</p>
               <p>Player: {selectedUserName ?? `user ${selectedRobot.user_id}`}</p>
-              <p>Score: {selectedRobot.score ?? 0}</p>
+              <p>Roboeuros (€): {selectedRobot.score ?? 0}</p>
               <p>
                 Position: ({selectedRobot.x}, {selectedRobot.y})
               </p>

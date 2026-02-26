@@ -47,6 +47,7 @@ void Robot::load_program(const std::vector<uint8_t>& program, uint16_t load_addr
     bus_.mem[0xFFFD] = static_cast<uint8_t>((load_addr >> 8) & 0xFF);
     bus_.mem[0xFFFE] = static_cast<uint8_t>(load_addr & 0xFF);         // IRQ/BRK vector lo
     bus_.mem[0xFFFF] = static_cast<uint8_t>((load_addr >> 8) & 0xFF);  // IRQ/BRK vector hi
+    bus_.mem[0xFF66] = 0;
     cpu_.reg.PC = load_addr;
 }
 
@@ -172,6 +173,18 @@ GridPos Robot::position() const noexcept {
 
 int Robot::id() const noexcept {
     return id_;
+}
+
+int Robot::owner_id() const noexcept {
+    return -1;  // Main robots have no owner
+}
+
+uint8_t Robot::read_memory(uint16_t addr) const noexcept {
+    return bus_.mem[addr];
+}
+
+void Robot::write_memory(uint16_t addr, uint8_t value) noexcept {
+    bus_.mem[addr] = value;
 }
 
 bool Robot::is_carrying() const noexcept {

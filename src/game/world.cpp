@@ -52,7 +52,7 @@ void World::clear_items() noexcept {
     items_.clear();
 }
 
-void World::add_random_items(int count, const std::vector<Robot*>& robots, uint32_t& rng_state) noexcept {
+void World::add_random_items(int count, const std::vector<IRobot*>& robots, uint32_t& rng_state) noexcept {
     (void)rng_state;
     if (count <= 0) {
         return;
@@ -123,6 +123,33 @@ int World::score_for_robot(int robot_id) const noexcept {
     return robot_scores_[static_cast<size_t>(robot_id)];
 }
 
+void World::set_robot_score(int robot_id, int score) noexcept {
+    if (robot_id < 0) {
+        return;
+    }
+    const size_t idx = static_cast<size_t>(robot_id);
+    if (idx >= robot_scores_.size()) {
+        robot_scores_.resize(idx + 1, 0);
+    }
+    robot_scores_[idx] = std::max(0, score);
+}
+
+bool World::deduct_score(int robot_id, int amount) noexcept {
+    if (robot_id < 0 || amount <= 0) {
+        return false;
+    }
+    const size_t idx = static_cast<size_t>(robot_id);
+    if (idx >= robot_scores_.size()) {
+        return false;
+    }
+    const int current = robot_scores_[idx];
+    if (current < amount) {
+        return false;
+    }
+    robot_scores_[idx] = current - amount;
+    return true;
+}
+
 std::vector<std::pair<int, int>> World::all_scores() const noexcept {
     std::vector<std::pair<int, int>> out;
     out.reserve(robot_scores_.size());
@@ -135,8 +162,8 @@ std::vector<std::pair<int, int>> World::all_scores() const noexcept {
     return out;
 }
 
-void World::reset_scores() noexcept {
-    std::fill(robot_scores_.begin(), robot_scores_.end(), 0);
+void World::reset_scores(int value) noexcept {
+    std::fill(robot_scores_.begin(), robot_scores_.end(), std::max(0, value));
 }
 
 const std::vector<ScribbleCell>& World::scribbles() const noexcept {
@@ -187,12 +214,29 @@ bool World::in_bounds(GridPos p) const noexcept {
     return p.x >= 0 && p.y >= 0 && p.x < width_ && p.y < height_;
 }
 
-bool World::has_robot_at(const std::vector<Robot*>& robots, GridPos p, int ignore_robot_id) const noexcept {
-    for (const Robot* robot : robots) {
+namespace {
+bool should_ignore_robot(const game::IRobot* robot, int ignore_robot_id, int ignore_owner_id) noexcept {
+    if (robot->id() == ignore_robot_id) {
+        return true;
+    }
+    if (ignore_owner_id >= 0) {
+        if (robot->is_tiny() && robot->owner_id() == ignore_owner_id) {
+            return true;
+        }
+        if (!robot->is_tiny() && robot->id() == ignore_owner_id) {
+            return true;
+        }
+    }
+    return false;
+}
+}  // namespace
+
+bool World::has_robot_at(const std::vector<IRobot*>& robots, GridPos p, int ignore_robot_id, int ignore_owner_id) const noexcept {
+    for (const IRobot* robot : robots) {
         if (robot == nullptr) {
             continue;
         }
-        if (robot->id() == ignore_robot_id) {
+        if (should_ignore_robot(robot, ignore_robot_id, ignore_owner_id)) {
             continue;
         }
         const GridPos rpos = robot->position();
@@ -203,12 +247,12 @@ bool World::has_robot_at(const std::vector<Robot*>& robots, GridPos p, int ignor
     return false;
 }
 
-bool World::has_any_robot_at(const std::vector<Robot*>& robots, GridPos p, int ignore_robot_id) const noexcept {
-    for (const Robot* robot : robots) {
+bool World::has_any_robot_at(const std::vector<IRobot*>& robots, GridPos p, int ignore_robot_id, int ignore_owner_id) const noexcept {
+    for (const IRobot* robot : robots) {
         if (robot == nullptr) {
             continue;
         }
-        if (robot->id() == ignore_robot_id) {
+        if (should_ignore_robot(robot, ignore_robot_id, ignore_owner_id)) {
             continue;
         }
         const GridPos rpos = robot->position();
@@ -219,12 +263,12 @@ bool World::has_any_robot_at(const std::vector<Robot*>& robots, GridPos p, int i
     return false;
 }
 
-int World::robot_id_at(const std::vector<Robot*>& robots, GridPos p, int ignore_robot_id) const noexcept {
-    for (const Robot* robot : robots) {
+int World::robot_id_at(const std::vector<IRobot*>& robots, GridPos p, int ignore_robot_id, int ignore_owner_id) const noexcept {
+    for (const IRobot* robot : robots) {
         if (robot == nullptr) {
             continue;
         }
-        if (robot->id() == ignore_robot_id) {
+        if (should_ignore_robot(robot, ignore_robot_id, ignore_owner_id)) {
             continue;
         }
         const GridPos rpos = robot->position();
@@ -235,7 +279,7 @@ int World::robot_id_at(const std::vector<Robot*>& robots, GridPos p, int ignore_
     return -1;
 }
 
-bool World::try_move(Robot& robot, const std::vector<Robot*>& robots, uint8_t direction) noexcept {
+bool World::try_move(IRobot& robot, const std::vector<IRobot*>& robots, uint8_t direction) noexcept {
     GridPos target = robot.position();
     switch (direction) {
         case mmio::DirUp:    target.y -= 1; break;
@@ -248,7 +292,8 @@ bool World::try_move(Robot& robot, const std::vector<Robot*>& robots, uint8_t di
     if (!in_bounds(target)) {
         return false;
     }
-    if (has_robot_at(robots, target, robot.id())) {
+    const int ignore_owner = robot.is_tiny() ? robot.owner_id() : robot.id();
+    if (has_robot_at(robots, target, robot.id(), ignore_owner)) {
         return false;
     }
 
@@ -283,7 +328,7 @@ std::vector<Item>::iterator World::find_carried_item_for_robot(int robot_id) noe
         [robot_id](const Item& item) { return item.carried && item.carried_by_robot_id == robot_id; });
 }
 
-void World::release_carried_item_for_robot(int robot_id, const std::vector<Robot*>& robots) noexcept {
+void World::release_carried_item_for_robot(int robot_id, const std::vector<IRobot*>& robots) noexcept {
     auto it = find_carried_item_for_robot(robot_id);
     if (it == items_.end()) {
         return;
@@ -313,25 +358,26 @@ bool World::is_score_drop_zone(GridPos p) const noexcept {
     return p.y == 0 && p.x >= 0 && p.x < 5;
 }
 
-void World::append_scan_entry(Robot& robot, uint8_t& count, uint16_t& ptr, uint8_t id, int dx, int dy, uint8_t param) noexcept {
-    if (ptr > 0xFFFC) {
+void World::append_scan_entry(IRobot& robot, uint8_t& count, uint16_t& ptr, uint8_t id, int dx, int dy, uint8_t param) noexcept {
+    const uint16_t max_ptr = robot.is_tiny() ? 0x1EFC : 0xFFFC;
+    if (ptr > max_ptr) {
         return;
     }
-    robot.bus().mem[ptr++] = id;
-    robot.bus().mem[ptr++] = static_cast<uint8_t>(static_cast<int8_t>(dx));
-    robot.bus().mem[ptr++] = static_cast<uint8_t>(static_cast<int8_t>(dy));
-    robot.bus().mem[ptr++] = param;
+    robot.write_memory(ptr++, id);
+    robot.write_memory(ptr++, static_cast<uint8_t>(static_cast<int8_t>(dx)));
+    robot.write_memory(ptr++, static_cast<uint8_t>(static_cast<int8_t>(dy)));
+    robot.write_memory(ptr++, param);
     ++count;
 }
 
-void World::run_scan(Robot& robot, const std::vector<Robot*>& robots, int side) noexcept {
+void World::run_scan(IRobot& robot, const std::vector<IRobot*>& robots, int side) noexcept {
     const GridPos center = robot.position();
     const int clamped_side = std::clamp(side, 1, 16);
     const int min_off = -(clamped_side / 2);
     const int max_off = min_off + clamped_side - 1;
 
     for (uint16_t addr = 0xFE00; addr <= 0xFEFF; ++addr) {
-        robot.bus().mem[addr] = 0;
+        robot.write_memory(addr, 0);
     }
 
     uint8_t count = 0;
@@ -354,7 +400,7 @@ void World::run_scan(Robot& robot, const std::vector<Robot*>& robots, int side) 
             }
         }
     }
-    robot.bus().mem[0xFE00] = count;
+    robot.write_memory(0xFE00, count);
 }
 
 size_t World::scribble_index(GridPos p) const noexcept {
@@ -378,17 +424,20 @@ void World::set_scribble(GridPos p, const ScribbleCell& cell) noexcept {
     scribble_cell_revision_[idx] = scribble_revision_;
 }
 
-void World::update(std::vector<Robot*>& robots) noexcept {
-    for (Robot* robot : robots) {
+void World::update(std::vector<IRobot*>& robots, TinyPickupCallback on_tiny_pickup) noexcept {
+    for (IRobot* robot : robots) {
         if (robot == nullptr) {
             continue;
         }
         const bool item_here = find_free_item_at(robot->position()) != nullptr;
         robot->set_item_here_sensor(item_here);
+        const int score = score_for_robot(robot->id());
+        robot->write_mmio(mmio::reg::kScoreLo, static_cast<uint8_t>(score & 0xFF));
+        robot->write_mmio(mmio::reg::kScoreHi, static_cast<uint8_t>((score >> 8) & 0xFF));
         robot->sync_state_to_mmio();
     }
 
-    for (Robot* robot : robots) {
+    for (IRobot* robot : robots) {
         if (robot == nullptr) {
             continue;
         }
@@ -464,12 +513,27 @@ void World::update(std::vector<Robot*>& robots) noexcept {
 
         if (cmd.grab) {
             Item* item = find_free_item_at(robot->position());
-            if (robot->is_carrying() || item == nullptr) {
+            if (robot->is_carrying()) {
                 status |= 1u << 1;
-            } else {
+            } else if (item != nullptr) {
                 item->carried = true;
                 item->carried_by_robot_id = robot->id();
                 robot->set_carrying(true);
+            } else if (!robot->is_tiny() && on_tiny_pickup) {
+                bool picked_tiny = false;
+                for (IRobot* r : robots) {
+                    if (r && r->is_tiny() && r->owner_id() == robot->id() &&
+                        r->position().x == robot->position().x && r->position().y == robot->position().y) {
+                        on_tiny_pickup(robot->id(), r->id());
+                        picked_tiny = true;
+                        break;
+                    }
+                }
+                if (!picked_tiny) {
+                    status |= 1u << 1;
+                }
+            } else {
+                status |= 1u << 1;
             }
             robot->clear_command_bits(mmio::CmdGrab);
         }
@@ -527,7 +591,7 @@ void World::update(std::vector<Robot*>& robots) noexcept {
         }
     }
     bool any_robot_carrying = false;
-    for (const Robot* robot : robots) {
+    for (const IRobot* robot : robots) {
         if (robot != nullptr && robot->is_carrying()) {
             any_robot_carrying = true;
             break;

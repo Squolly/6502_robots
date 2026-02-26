@@ -1,9 +1,10 @@
 #pragma once
 
-namespace cpu6502_detail {
-    using CPU = CPU6502<Bus>;
-    using Entry = CPU::Entry;  
-    using Handler = CPU::Handler; 
+template <typename TBus>
+struct cpu6502_detail_impl {
+    using CPU = CPU6502<TBus>;
+    using Entry = typename CPU::Entry;
+    using Handler = typename CPU::Handler; 
 
     // Addressing modes as policy structs 
 
@@ -973,6 +974,6 @@ namespace cpu6502_detail {
         // TYA 
         t[0x98] = Entry{ &exec_none<OpTYA, None>, 1, 2 }; // TYA
 
-        return t; 
+        return t;
     }
 }; 

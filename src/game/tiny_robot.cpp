@@ -1,0 +1,249 @@
+#include "game/tiny_robot.hpp"
+
+#include <algorithm>
+
+namespace game {
+
+static constexpr uint16_t kLvHandlerLo = 0x1FF0;
+static constexpr uint16_t kLvHandlerHi = 0x1FF1;
+static constexpr uint16_t kLvThresholdLo = 0x1FF2;
+static constexpr uint16_t kLvThresholdHi = 0x1FF3;
+
+TinyRobot::TinyRobot(int id, int owner_id, GridPos start) noexcept
+    : id_(id), owner_id_(owner_id), pos_(start), bus_(), cpu_(bus_) {
+    rand_state_ = static_cast<uint16_t>(0xACE1u ^ static_cast<uint16_t>(id_ * 109u));
+    cpu_.reg.PC = kStartPc;
+    write_mmio(mmio::reg::kScanRange, 7);
+    write_mmio(mmio::reg::kScanLatencyInstr, 10);
+    write_mmio(mmio::reg::kScanStatus, mmio::ScanReady);
+    write_mmio(mmio::reg::kScanRemainLo, 0);
+    write_mmio(mmio::reg::kScanRemainHi, 0);
+    sync_state_to_mmio();
+}
+
+void TinyRobot::reset_pc_to_start() noexcept {
+    cpu_.reg.PC = kStartPc;
+}
+
+int TinyRobot::prepare_frame(double dt_seconds, double cpu_hz) noexcept {
+    decay_pc_trail(dt_seconds);
+    cpu_steps_since_update_ = 0;
+    last_cpu_steps_ = 0;
+    if (dt_seconds > 0.0) {
+        timer_ms_accum_ += dt_seconds * 1000.0;
+        while (timer_ms_accum_ >= 1.0) {
+            ++timer_ms_;
+            timer_ms_accum_ -= 1.0;
+        }
+        write_mmio(mmio::reg::kTimerMs0, static_cast<uint8_t>(timer_ms_ & 0xFF));
+        write_mmio(mmio::reg::kTimerMs1, static_cast<uint8_t>((timer_ms_ >> 8) & 0xFF));
+        write_mmio(mmio::reg::kTimerMs2, static_cast<uint8_t>((timer_ms_ >> 16) & 0xFF));
+        write_mmio(mmio::reg::kTimerMs3, static_cast<uint8_t>((timer_ms_ >> 24) & 0xFF));
+    }
+
+    if (cpu_hz <= 0.0 || dt_seconds <= 0.0) {
+        return 0;
+    }
+
+    cpu_step_accum_ += dt_seconds * cpu_hz;
+    int steps = static_cast<int>(cpu_step_accum_);
+    if (steps <= 0) {
+        return 0;
+    }
+
+    constexpr int kMaxStepsPerFrame = 10000;
+    if (steps > kMaxStepsPerFrame) {
+        steps = kMaxStepsPerFrame;
+    }
+
+    cpu_step_accum_ -= static_cast<double>(steps);
+    last_cpu_steps_ = steps;
+    return steps;
+}
+
+void TinyRobot::step_instruction() noexcept {
+    if (sleeping_) {
+        return;
+    }
+    if (battery_level_ == 0) {
+        return;
+    }
+
+    const uint16_t threshold =
+        static_cast<uint16_t>(bus_.mem[kLvThresholdLo] | (bus_.mem[kLvThresholdHi] << 8));
+    if (threshold > 0 && battery_level_ <= threshold &&
+        !cpu_.get_flag(CPU6502<TinyBus>::Flag::I)) {
+        const uint16_t handler =
+            static_cast<uint16_t>(bus_.mem[kLvHandlerLo] | (bus_.mem[kLvHandlerHi] << 8));
+        if (handler != 0) {
+            cpu_.trigger_low_voltage_interrupt(handler);
+        }
+    }
+
+    const uint16_t pc = cpu_.reg.PC & TinyBus::kMask;
+    if (pc < pc_trail_.size()) {
+        pc_trail_[pc] = 1.0f;
+    }
+    cpu_.step();
+    refresh_random_regs();
+    ++cpu_steps_since_update_;
+    --battery_level_;
+}
+
+int TinyRobot::last_cpu_steps() const noexcept {
+    return last_cpu_steps_;
+}
+
+int TinyRobot::consume_cpu_steps_since_update() noexcept {
+    const int steps = cpu_steps_since_update_;
+    cpu_steps_since_update_ = 0;
+    return steps;
+}
+
+RobotCommand TinyRobot::consume_command() noexcept {
+    const uint8_t dir = read_mmio(mmio::reg::kMoveDirection);
+    const uint8_t cmd = read_mmio(mmio::reg::kCommand);
+
+    RobotCommand result{};
+    result.direction = dir;
+    result.move = (cmd & mmio::CmdMove) != 0;
+    result.grab = (cmd & mmio::CmdGrab) != 0;
+    result.drop = (cmd & mmio::CmdDrop) != 0;
+    result.write = (cmd & mmio::CmdWrite) != 0;
+    result.function = (cmd & mmio::CmdFunction) != 0;
+    result.function_arg = read_mmio(mmio::reg::kFunctionArg);
+    return result;
+}
+
+void TinyRobot::clear_command_bits(uint8_t bits) noexcept {
+    const uint8_t cmd = read_mmio(mmio::reg::kCommand);
+    write_mmio(mmio::reg::kCommand, static_cast<uint8_t>(cmd & ~bits));
+}
+
+void TinyRobot::set_status(uint8_t value) noexcept {
+    write_mmio(mmio::reg::kStatus, value);
+}
+
+void TinyRobot::set_item_here_sensor(bool value) noexcept {
+    write_mmio(mmio::reg::kItemHere, value ? 1 : 0);
+}
+
+void TinyRobot::set_position(GridPos p) noexcept {
+    pos_ = p;
+}
+
+GridPos TinyRobot::position() const noexcept {
+    return pos_;
+}
+
+int TinyRobot::id() const noexcept {
+    return id_;
+}
+
+int TinyRobot::owner_id() const noexcept {
+    return owner_id_;
+}
+
+bool TinyRobot::is_carrying() const noexcept {
+    return carrying_;
+}
+
+void TinyRobot::set_carrying(bool value) noexcept {
+    carrying_ = value;
+}
+
+bool TinyRobot::is_solar_panel_deployed() const noexcept {
+    return solar_panel_deployed_;
+}
+
+void TinyRobot::set_solar_panel_deployed(bool value) noexcept {
+    solar_panel_deployed_ = value;
+}
+
+bool TinyRobot::is_sleeping() const noexcept {
+    return sleeping_;
+}
+
+void TinyRobot::set_sleeping(bool value) noexcept {
+    sleeping_ = value;
+}
+
+void TinyRobot::trigger_wake_interrupt(uint16_t handler_addr) noexcept {
+    if (handler_addr != 0) {
+        cpu_.trigger_wake_interrupt(handler_addr);
+    }
+}
+
+void TinyRobot::add_battery_charge(uint16_t amount) noexcept {
+    const uint32_t sum = static_cast<uint32_t>(battery_level_) + static_cast<uint32_t>(amount);
+    battery_level_ = sum > 65535 ? 65535 : static_cast<uint16_t>(sum);
+}
+
+void TinyRobot::charge_solar(double dt_seconds, double charge_per_second) noexcept {
+    if (!solar_panel_deployed_ || dt_seconds <= 0.0 || charge_per_second <= 0.0) {
+        return;
+    }
+    const double charge = dt_seconds * charge_per_second;
+    add_battery_charge(static_cast<uint16_t>(charge > 65535.0 ? 65535 : charge));
+}
+
+uint8_t TinyRobot::read_mmio(uint16_t reg) const noexcept {
+    return bus_.mem[kMmioBase + reg];
+}
+
+void TinyRobot::write_mmio(uint16_t reg, uint8_t value) noexcept {
+    bus_.mem[kMmioBase + reg] = value;
+}
+
+void TinyRobot::sync_state_to_mmio() noexcept {
+    write_mmio(mmio::reg::kPosXLo, static_cast<uint8_t>(pos_.x & 0xFF));
+    write_mmio(mmio::reg::kPosYLo, static_cast<uint8_t>(pos_.y & 0xFF));
+    write_mmio(mmio::reg::kPosXHi, static_cast<uint8_t>((pos_.x >> 8) & 0xFF));
+    write_mmio(mmio::reg::kPosYHi, static_cast<uint8_t>((pos_.y >> 8) & 0xFF));
+    write_mmio(mmio::reg::kCarrying, carrying_ ? 1 : 0);
+    write_mmio(mmio::reg::kBatteryLo, static_cast<uint8_t>(battery_level_ & 0xFF));
+    write_mmio(mmio::reg::kBatteryHi, static_cast<uint8_t>((battery_level_ >> 8) & 0xFF));
+}
+
+uint8_t TinyRobot::read_memory(uint16_t addr) const noexcept {
+    return bus_.mem[addr & TinyBus::kMask];
+}
+
+void TinyRobot::write_memory(uint16_t addr, uint8_t value) noexcept {
+    bus_.mem[addr & TinyBus::kMask] = value;
+}
+
+TinyBus& TinyRobot::bus() noexcept {
+    return bus_;
+}
+
+const TinyBus& TinyRobot::bus() const noexcept {
+    return bus_;
+}
+
+const TinyRobot::CpuRegisters& TinyRobot::registers() const noexcept {
+    return cpu_.reg;
+}
+
+const std::array<float, 8192>& TinyRobot::pc_trail() const noexcept {
+    return pc_trail_;
+}
+
+void TinyRobot::decay_pc_trail(double dt_seconds) noexcept {
+    const float decay = static_cast<float>(dt_seconds * 0.75);
+    if (decay <= 0.0f) {
+        return;
+    }
+    for (float& value : pc_trail_) {
+        value = std::max(0.0f, value - decay);
+    }
+}
+
+void TinyRobot::refresh_random_regs() noexcept {
+    rand_state_ = static_cast<uint16_t>((rand_state_ >> 1) ^
+                                        (static_cast<uint16_t>(-(rand_state_ & 1u)) & 0xB400u));
+    write_mmio(mmio::reg::kRand0, static_cast<uint8_t>(rand_state_ & 0xFF));
+    write_mmio(mmio::reg::kRand1, static_cast<uint8_t>((rand_state_ >> 8) & 0xFF));
+}
+
+} // namespace game

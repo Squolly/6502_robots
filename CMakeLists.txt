@@ -14,7 +14,12 @@ find_package(raylib REQUIRED)
 set(ROBOTS_CORE_SOURCES
     src/cpu/6502.cpp
     src/cpu/bus.cpp
+    src/cpu/tiny_bus.cpp
     src/game/day_night.cpp
+    src/game/dumb_bot.cpp
+    src/game/fork_bot.cpp
+    src/game/simple_bot.cpp
+    src/game/tiny_robot.cpp
     src/game/mmio.cpp
     src/game/program_loader.cpp
     src/game/robot.cpp

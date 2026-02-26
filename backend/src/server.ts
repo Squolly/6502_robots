@@ -10,6 +10,7 @@ import {
   ensureDefaultProgram,
   getRobotMeta,
   getRobotProgramPath,
+  getRobotTinyBotType,
   listHighscores,
   listPersistedRobotPrograms,
   listUserIds,
@@ -18,6 +19,7 @@ import {
   saveCAndCompile,
   saveBinProgram,
   setRobotScore,
+  setRobotTinyBotType,
   setUploadStatus,
   updateRobotMeta
 } from "./storage.js";
@@ -37,9 +39,14 @@ const upload = multer({ storage: multer.memoryStorage() });
 type RequestWithUser = express.Request & { userId?: number };
 
 type SnapshotRobot = {
-  user_id: string;
+  user_id?: string;
+  owner_user_id?: string;
   player_name?: string;
   robot_id: number;
+  owner_id?: number;
+  is_tiny?: boolean;
+  has_tiny_bot?: boolean;
+  tiny_bot_type?: "DumbBot" | "SimpleBot" | "ForkBot";
   x: number;
   y: number;
   carrying: boolean;
@@ -107,13 +114,14 @@ function enrichSnapshotWithRobotMetadata(snap: SnapshotPayload): SnapshotPayload
     return snap;
   }
   const robots = snap.robots.map((robot) => {
-    const userId = Number(robot.user_id);
+    const isTiny = robot.is_tiny === true;
+    const userId = Number(isTiny ? robot.owner_user_id : robot.user_id);
     const meta = Number.isFinite(userId) ? getRobotMeta(userId) : null;
     return {
       ...robot,
-      player_name: meta?.username ?? `user ${robot.user_id}`,
-      display_name: meta?.displayName ?? `Robot ${robot.user_id}`,
-      color_hex: meta?.colorHex ?? "#78befa",
+      player_name: meta?.username ?? (isTiny ? `owner ${robot.owner_id}` : `user ${robot.user_id}`),
+      display_name: meta?.displayName ?? (isTiny ? `Tiny of R${robot.owner_id}` : `Robot ${robot.user_id}`),
+      color_hex: meta?.colorHex ?? (isTiny ? "#5a9fd4" : "#78befa"),
       score: typeof robot.score === "number" ? robot.score : (meta?.score ?? 0),
       scan_side: typeof robot.scan_side === "number" ? robot.scan_side : 7
     };
@@ -131,6 +139,19 @@ function syncScoresFromSnapshot(snap: SnapshotPayload): void {
       continue;
     }
     setRobotScore(userId, robot.score);
+  }
+}
+
+function syncTinyBotTypeFromSnapshot(snap: SnapshotPayload): void {
+  if (!Array.isArray(snap.robots)) {
+    return;
+  }
+  for (const robot of snap.robots) {
+    if (robot.is_tiny === true) continue;
+    const userId = Number(robot.user_id);
+    if (!Number.isFinite(userId)) continue;
+    const tbt = robot.tiny_bot_type ?? null;
+    setRobotTinyBotType(userId, tbt);
   }
 }
 
@@ -164,7 +185,14 @@ app.post("/api/auth/login", async (req, res) => {
     // Only add/replace robot for new users. Existing users' robots stay in their current state.
     if (auth.created) {
       const defaultBin = await ensureDefaultProgram(auth.userId);
-      await sim.send({ cmd: "replace_robot", user_id: String(auth.userId), binary_path: defaultBin, load_addr: 0x8000 });
+      await sim.send({
+        cmd: "replace_robot",
+        user_id: String(auth.userId),
+        binary_path: defaultBin,
+        load_addr: 0x8000,
+        tiny_bot_type: null,
+        score: 0
+      });
     }
 
     const meta = getRobotMeta(auth.userId);
@@ -178,7 +206,8 @@ app.post("/api/auth/login", async (req, res) => {
             colorHex: meta.colorHex,
             score: meta.score,
             lastUploadStatus: meta.lastUploadStatus,
-            lastUploadAt: meta.lastUploadAt
+            lastUploadAt: meta.lastUploadAt,
+            tinyBotType: meta.tinyBotType
           }
         : null
     });
@@ -208,11 +237,15 @@ app.post("/api/program/bin", requireAuth, upload.single("file"), async (req: Req
     }
     ensureMaxSize(file.size, 65536, "binary upload");
     const programPath = await saveBinProgram(req.userId!, file.buffer);
+    const tinyBotType = getRobotTinyBotType(req.userId!);
+    const meta = getRobotMeta(req.userId!);
     const reply = await sim.send<{ ok: boolean; error?: string }>({
       cmd: "replace_robot",
       user_id: String(req.userId),
       binary_path: programPath,
-      load_addr: 0x8000
+      load_addr: 0x8000,
+      tiny_bot_type: tinyBotType,
+      score: meta?.score ?? 0
     });
     if (!reply.ok) {
       const status = `${path.basename(file.originalname)}: ${reply.error ?? "simulation replace failed"}`;
@@ -244,11 +277,15 @@ app.post("/api/program/asm", requireAuth, upload.single("file"), async (req: Req
     }
     ensureMaxSize(file.size, 512 * 1024, "asm upload");
     const programPath = await saveAsmAndAssemble(req.userId!, file.buffer, ASSEMBLER);
+    const tinyBotType = getRobotTinyBotType(req.userId!);
+    const meta = getRobotMeta(req.userId!);
     const reply = await sim.send<{ ok: boolean; error?: string }>({
       cmd: "replace_robot",
       user_id: String(req.userId),
       binary_path: programPath,
-      load_addr: 0x8000
+      load_addr: 0x8000,
+      tiny_bot_type: tinyBotType,
+      score: meta?.score ?? 0
     });
     if (!reply.ok) {
       const status = `${path.basename(file.originalname)}: ${reply.error ?? "simulation replace failed"}`;
@@ -280,11 +317,15 @@ app.post("/api/program/c", requireAuth, upload.single("file"), async (req: Reque
     }
     ensureMaxSize(file.size, 512 * 1024, "C upload");
     const programPath = await saveCAndCompile(req.userId!, file.buffer, C_COMPILER);
+    const tinyBotType = getRobotTinyBotType(req.userId!);
+    const meta = getRobotMeta(req.userId!);
     const reply = await sim.send<{ ok: boolean; error?: string }>({
       cmd: "replace_robot",
       user_id: String(req.userId),
       binary_path: programPath,
-      load_addr: 0x8000
+      load_addr: 0x8000,
+      tiny_bot_type: tinyBotType,
+      score: meta?.score ?? 0
     });
     if (!reply.ok) {
       const status = `${path.basename(file.originalname)}: ${reply.error ?? "simulation replace failed"}`;
@@ -317,8 +358,61 @@ app.get("/api/robot/me", requireAuth, (req: RequestWithUser, res) => {
     colorHex: meta.colorHex,
     score: meta.score,
     lastUploadStatus: meta.lastUploadStatus,
-    lastUploadAt: meta.lastUploadAt
+    lastUploadAt: meta.lastUploadAt,
+    tinyBotType: meta.tinyBotType
   });
+});
+
+const TINY_BOT_PRICES: Record<string, number> = {
+  DumbBot: 5,
+  SimpleBot: 25,
+  ForkBot: 100
+};
+
+const TINY_BOT_TIER: Record<string, number> = {
+  DumbBot: 1,
+  SimpleBot: 2,
+  ForkBot: 3
+};
+
+app.post("/api/buy-tiny-bot", requireAuth, async (req: RequestWithUser, res) => {
+  try {
+    const { type } = req.body as { type?: string };
+    if (type !== "DumbBot" && type !== "SimpleBot" && type !== "ForkBot") {
+      res.status(400).json({ ok: false, error: "type must be DumbBot, SimpleBot, or ForkBot" });
+      return;
+    }
+    const userId = req.userId!;
+    const currentType = getRobotTinyBotType(userId);
+    const currentTier = currentType ? TINY_BOT_TIER[currentType] : 0;
+    const targetTier = TINY_BOT_TIER[type];
+    if (targetTier <= currentTier) {
+      res.status(400).json({ ok: false, error: "already own this tier or higher" });
+      return;
+    }
+    const price = TINY_BOT_PRICES[type];
+    const reply = await sim.send<{ ok: boolean; error?: string; new_score?: number }>({
+      cmd: "buy_tiny_bot",
+      user_id: String(userId),
+      type
+    });
+    if (!reply.ok) {
+      res.status(400).json({ ok: false, error: reply.error ?? "purchase failed" });
+      return;
+    }
+    setRobotTinyBotType(userId, type);
+    if (typeof reply.new_score === "number") {
+      setRobotScore(userId, reply.new_score);
+    }
+    await sim.send({ cmd: "set_tiny_bot_type", user_id: String(userId), tiny_bot_type: type });
+    res.json({
+      ok: true,
+      tinyBotType: type,
+      newScore: reply.new_score
+    });
+  } catch (error) {
+    res.status(500).json({ ok: false, error: String(error) });
+  }
 });
 
 app.patch("/api/robot/me", requireAuth, (req: RequestWithUser, res) => {
@@ -406,28 +500,43 @@ async function restoreRobotsFromPersistence(): Promise<boolean> {
   // Set sim CPU to 1000 Hz on startup
   await sim.send({ cmd: "set_cpu_hz", cpu_hz: 1000 });
 
+  const userIds = listUserIds();
+  // eslint-disable-next-line no-console
+  console.log(`[backend] restore: ${userIds.length} users in database`);
+
   // Ensure all users have a robot (create default program for users without one)
-  for (const userId of listUserIds()) {
+  for (const userId of userIds) {
     if (!getRobotProgramPath(userId)) {
       await ensureDefaultProgram(userId);
     }
   }
 
   const persisted = listPersistedRobotPrograms();
+  // eslint-disable-next-line no-console
+  console.log(`[backend] restore: ${persisted.length} robots to spawn`);
   if (persisted.length === 0) {
     return true;
   }
 
   for (const robot of persisted) {
+    const binaryPath = path.isAbsolute(robot.programPath)
+      ? robot.programPath
+      : path.resolve(process.cwd(), robot.programPath);
     const reply = await sim.send<{ ok: boolean; error?: string }>({
       cmd: "replace_robot",
       user_id: String(robot.userId),
-      binary_path: robot.programPath,
-      load_addr: robot.loadAddr
+      binary_path: binaryPath,
+      load_addr: robot.loadAddr,
+      tiny_bot_type: robot.tinyBotType,
+      score: robot.score
     });
     if (!reply.ok) {
+      // eslint-disable-next-line no-console
+      console.error(`[backend] replace_robot failed for user ${robot.userId} (${binaryPath}): ${reply.error ?? "unknown"}`);
       throw new Error(reply.error ?? "replace_robot failed");
     }
+    // eslint-disable-next-line no-console
+    console.log(`[backend] spawned robot for user ${robot.userId}`);
   }
   return true;
 }
@@ -443,6 +552,7 @@ setInterval(async () => {
       try {
         const snap = (await sim.send(request)) as SnapshotPayload;
         syncScoresFromSnapshot(snap);
+        syncTinyBotTypeFromSnapshot(snap);
         const revision = typeof snap.scribble_revision === "number" ? snap.scribble_revision : lastRevision ?? 0;
         wsLastScribbleRevision.set(client, revision);
         client.send(JSON.stringify(enrichSnapshotWithRobotMetadata(snap)));
@@ -458,7 +568,6 @@ httpServer.listen(PORT, HOST, () => {
   console.log(`[backend] listening at http://${HOST}:${PORT}`);
 
   let attempts = 0;
-  const maxAttempts = 40;
   const retryMs = 3000;
 
   function tryRestore(): void {
@@ -470,14 +579,10 @@ httpServer.listen(PORT, HOST, () => {
         if (timer) clearInterval(timer);
       })
       .catch((err) => {
-        if (attempts >= maxAttempts) {
+        if (attempts % 10 === 1) {
           // eslint-disable-next-line no-console
-          console.error(`[backend] robot restore failed after ${attempts} attempts: ${String(err)}`);
-          if (timer) clearInterval(timer);
-          return;
+          console.warn(`[backend] restore attempt ${attempts} failed (simulation not ready?): ${String(err)}`);
         }
-        // eslint-disable-next-line no-console
-        console.warn(`[backend] restore attempt ${attempts}/${maxAttempts} failed, retrying...`);
       });
   }
 

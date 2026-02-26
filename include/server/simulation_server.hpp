@@ -9,7 +9,12 @@
 #include <vector>
 
 #include "game/day_night.hpp"
+#include "game/dumb_bot.hpp"
+#include "game/fork_bot.hpp"
+#include "game/i_robot.hpp"
 #include "game/robot.hpp"
+#include "game/simple_bot.hpp"
+#include "game/tiny_robot.hpp"
 #include "game/world.hpp"
 
 namespace server {
@@ -26,6 +31,8 @@ class SimulationServer {
         const std::string& user_id,
         const std::string& binary_path,
         uint16_t load_addr,
+        const std::string& tiny_bot_type,
+        int initial_score,
         std::string& error
     ) noexcept;
     bool remove_robot(const std::string& user_id, std::string& error) noexcept;
@@ -46,6 +53,9 @@ class SimulationServer {
         bool carrying = false;
     };
 
+    enum class TinyBotState { Contained, Deployed, PickedUp };
+    enum class TinyBotType { None, DumbBot, SimpleBot, ForkBot };
+
     struct UserRobot {
         std::string user_id;
         int robot_id = -1;
@@ -58,10 +68,17 @@ class SimulationServer {
         bool last_carrying = false;
         int last_status = 0;
         std::deque<StatusEvent> status_history;
+
+        bool tiny_spawned = false;
+        std::unique_ptr<game::IRobot> tiny_bot;
+        TinyBotState tiny_state = TinyBotState::Contained;
+        TinyBotType tiny_bot_type = TinyBotType::None;
     };
 
     game::GridPos next_spawn() noexcept;
-    std::vector<game::Robot*> active_robot_ptrs_unsafe() noexcept;
+    std::vector<game::IRobot*> active_robot_ptrs_unsafe() noexcept;
+    void process_tiny_bot_commands_unsafe() noexcept;
+    void spawn_tiny_bot_for_entry_unsafe(UserRobot& entry) noexcept;
     static std::string json_escape(const std::string& in) noexcept;
     static std::string parse_json_string(const std::string& input, const std::string& key) noexcept;
     static int parse_json_int(const std::string& input, const std::string& key, int fallback) noexcept;
@@ -73,13 +90,14 @@ class SimulationServer {
     static std::string load_scribble_render_mode_from_config() noexcept;
     static double load_solar_charge_rate_from_config() noexcept;
     static double load_wake_interval_from_config() noexcept;
+    static int load_start_cash_from_config() noexcept;
+    static TinyBotType parse_tiny_bot_type(const std::string& s) noexcept;
 
     mutable std::mutex mu_;
     game::World world_;
     std::vector<UserRobot> user_robots_;
     std::unordered_map<std::string, size_t> user_to_index_;
     int next_robot_id_ = 0;
-    int spawn_counter_ = 0;
     int world_w_ = 0;
     int world_h_ = 0;
     uint32_t rng_state_ = 0xA341316Cu;
@@ -91,6 +109,7 @@ class SimulationServer {
     double wake_interval_seconds_ = 10.0;
     double wake_accumulator_ = 0.0;
     game::DayNightClock clock_;
+    int start_cash_ = 0;
 };
 
 } // namespace server

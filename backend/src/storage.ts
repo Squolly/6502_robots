@@ -20,6 +20,8 @@ export function userProgramDir(userId: number): string {
   return path.join(dataRoot, "users", String(userId), "program");
 }
 
+export type TinyBotType = "DumbBot" | "SimpleBot" | "ForkBot" | null;
+
 export type RobotMeta = {
   userId: number;
   username: string;
@@ -30,12 +32,15 @@ export type RobotMeta = {
   lastUploadAt: string | null;
   loadAddr: number;
   programPath: string;
+  tinyBotType: TinyBotType;
 };
 
 export type PersistedRobotProgram = {
   userId: number;
   loadAddr: number;
   programPath: string;
+  tinyBotType: TinyBotType;
+  score: number;
 };
 
 function defaultColorHex(userId: number): string {
@@ -228,7 +233,7 @@ export function getRobotMeta(userId: number): RobotMeta | null {
   const row = db
     .prepare(
       `
-      SELECT r.user_id, u.username, r.display_name, r.color_hex, r.score, r.last_upload_status, r.last_upload_at, r.load_addr, r.program_path
+      SELECT r.user_id, u.username, r.display_name, r.color_hex, r.score, r.last_upload_status, r.last_upload_at, r.load_addr, r.program_path, r.tiny_bot_type
       FROM robots r
       JOIN users u ON u.id = r.user_id
       WHERE r.user_id = ?
@@ -245,11 +250,13 @@ export function getRobotMeta(userId: number): RobotMeta | null {
         last_upload_at: string | null;
         load_addr: number;
         program_path: string;
+        tiny_bot_type: string | null;
       }
     | undefined;
   if (!row) {
     return null;
   }
+  const tinyBotType = parseTinyBotType(row.tiny_bot_type);
   return {
     userId: row.user_id,
     username: row.username,
@@ -261,8 +268,31 @@ export function getRobotMeta(userId: number): RobotMeta | null {
     lastUploadStatus: row.last_upload_status && row.last_upload_status.trim().length > 0 ? row.last_upload_status : "OK!",
     lastUploadAt: row.last_upload_at,
     loadAddr: row.load_addr,
-    programPath: row.program_path
+    programPath: row.program_path,
+    tinyBotType
   };
+}
+
+function parseTinyBotType(val: string | null | undefined): TinyBotType {
+  if (val === "DumbBot" || val === "SimpleBot" || val === "ForkBot") {
+    return val;
+  }
+  return null;
+}
+
+export function getRobotTinyBotType(userId: number): TinyBotType {
+  const row = db.prepare("SELECT tiny_bot_type FROM robots WHERE user_id = ?").get(userId) as
+    | { tiny_bot_type: string | null }
+    | undefined;
+  return parseTinyBotType(row?.tiny_bot_type);
+}
+
+export function setRobotTinyBotType(userId: number, type: TinyBotType): void {
+  db.prepare("UPDATE robots SET tiny_bot_type = ?, updated_at = ? WHERE user_id = ?").run(
+    type,
+    new Date().toISOString(),
+    userId
+  );
 }
 
 export function setRobotScore(userId: number, score: number): void {
@@ -317,12 +347,20 @@ export function updateRobotMeta(userId: number, displayName: string, colorHex: s
 
 export function listPersistedRobotPrograms(): PersistedRobotProgram[] {
   const rows = db
-    .prepare("SELECT user_id, load_addr, program_path FROM robots ORDER BY user_id ASC")
-    .all() as Array<{ user_id: number; load_addr: number; program_path: string }>;
+    .prepare("SELECT user_id, load_addr, program_path, tiny_bot_type, score FROM robots ORDER BY user_id ASC")
+    .all() as Array<{
+      user_id: number;
+      load_addr: number;
+      program_path: string;
+      tiny_bot_type: string | null;
+      score: number | null;
+    }>;
   return rows.map((r) => ({
     userId: r.user_id,
     loadAddr: r.load_addr,
-    programPath: r.program_path
+    programPath: r.program_path,
+    tinyBotType: parseTinyBotType(r.tiny_bot_type),
+    score: Math.max(0, r.score ?? 0)
   }));
 }
 

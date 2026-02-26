@@ -411,7 +411,7 @@ int main(int argc, char** argv) {
         const std::vector<uint8_t> program = load_or_fallback_program(asm_path, path, fallback, i, opts);
         robots.emplace_back(i, kSpawn[static_cast<size_t>(i)], program, opts.load_addr);
     }
-    std::vector<game::Robot*> robot_refs;
+    std::vector<game::IRobot*> robot_refs;
     robot_refs.reserve(robots.size());
     for (game::Robot& robot : robots) {
         robot_refs.push_back(&robot);
