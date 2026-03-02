@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import forestTilesUrl from "../tiles/ForestTiles.png";
+
 type TinyBotSlot = { bot_id: number; type: "DumbBot" | "SimpleBot" | "ForkBot" | "TinyRobot"; state: "Contained" | "Deployed" | "PickedUp" };
 
 type RobotSnap = {
@@ -182,7 +184,14 @@ export function App() {
   const [error, setError] = useState<string>("");
   const [highscores, setHighscores] = useState<HighscoreEntry[]>([]);
   const [debugMode, setDebugMode] = useState(false);
+  const [forestTilesImg, setForestTilesImg] = useState<HTMLImageElement | null>(null);
   const worldRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const img = new Image();
+    img.onload = () => setForestTilesImg(img);
+    img.src = forestTilesUrl;
+  }, []);
   const dragRef = useRef<{ dragging: boolean; moved: boolean }>({ dragging: false, moved: false });
 
   async function refreshMyRobotMeta(): Promise<void> {
@@ -371,16 +380,37 @@ export function App() {
     ctx.fillStyle = `rgb(${bgR}, ${bgG}, ${bgB})`;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.strokeStyle = "rgb(36 44 58)";
+    const tileCols = 6;
+    const tileRows = 6;
+    const srcTileW = forestTilesImg ? forestTilesImg.width / tileCols : 0;
+    const srcTileH = forestTilesImg ? forestTilesImg.height / tileRows : 0;
+    const tileIndexFor = (gx: number, gy: number): number =>
+      ((gx * 31 + gy) * 17 + 1) % 3;
     for (let y = 0; y < snap.world.h; y += 1) {
       for (let x = 0; x < snap.world.w; x += 1) {
         const tileBright = tileBrightness(x, y);
         if (tileBright <= skipThreshold) continue;
-        if (y === 0 && x < 5) {
-          ctx.fillStyle = `rgba(70, 210, 120, ${0.25 * tileBright})`;
-          ctx.fillRect(offsetX + x * tile, offsetY + y * tile, tile, tile);
+        const dx = offsetX + x * tile;
+        const dy = offsetY + y * tile;
+        if (forestTilesImg && srcTileW > 0 && srcTileH > 0) {
+          const tileIndex = tileIndexFor(x, y);
+          const sx = tileIndex * srcTileW;
+          const sy = 0;
+          ctx.globalAlpha = tileBright;
+          ctx.drawImage(forestTilesImg, sx, sy, srcTileW, srcTileH, dx, dy, tile, tile);
+          ctx.globalAlpha = 1;
+          if (y === 0 && x < 5) {
+            ctx.fillStyle = `rgba(70, 210, 120, ${0.25 * tileBright})`;
+            ctx.fillRect(dx, dy, tile, tile);
+          }
+        } else {
+          if (y === 0 && x < 5) {
+            ctx.fillStyle = `rgba(70, 210, 120, ${0.25 * tileBright})`;
+            ctx.fillRect(dx, dy, tile, tile);
+          }
         }
         ctx.strokeStyle = `rgba(36, 44, 58, ${tileBright})`;
-        ctx.strokeRect(offsetX + x * tile, offsetY + y * tile, tile, tile);
+        ctx.strokeRect(dx, dy, tile, tile);
       }
     }
     const scribbles = snap.scribbles_full;
@@ -663,7 +693,8 @@ export function App() {
     scanOverlayLingerMs,
     worldCanvasSize.h,
     worldCanvasSize.w,
-    fallbackSnapshot
+    fallbackSnapshot,
+    forestTilesImg
   ]);
 
   async function login(): Promise<void> {
