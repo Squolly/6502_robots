@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <ctime>
 #include <fstream>
 #include <regex>
 #include <sstream>
@@ -13,6 +14,16 @@
 #include "server/ipc_client.hpp"
 
 namespace {
+
+std::string json_escape_string(const std::string& s) {
+    std::string out;
+    for (char c : s) {
+        if (c == '"') out += "\\\"";
+        else if (c == '\\') out += "\\\\";
+        else out += c;
+    }
+    return out;
+}
 
 struct RobotView {
     std::string user_id;
@@ -33,6 +44,7 @@ struct SnapshotView {
     double cpu_hz = 0.0;
     int daylight = 255;
     float time_of_day = 0.0f;  // 0-24h simulated clock
+    uint64_t days_elapsed = 0;  // full 0-24h cycles completed
     int world_w = 256;
     int world_h = 256;
     std::string scribble_render_mode = "background";
@@ -128,6 +140,15 @@ SnapshotView parse_snapshot(const std::string& json) {
     }
     {
         std::smatch m;
+        if (std::regex_search(json, m, std::regex("\"days_elapsed\":(\\d+)")) && m.size() > 1) {
+            try {
+                out.days_elapsed = static_cast<uint64_t>(std::stoull(m[1].str()));
+            } catch (...) {
+            }
+        }
+    }
+    {
+        std::smatch m;
         if (std::regex_search(json, m, std::regex("\"world\":\\{\"w\":(\\d+),\"h\":(\\d+)\\}")) && m.size() > 2) {
             out.world_w = std::stoi(m[1].str());
             out.world_h = std::stoi(m[2].str());
@@ -192,7 +213,7 @@ SnapshotView parse_snapshot(const std::string& json) {
         const std::regex robot_re(
             "\\{\"user_id\":\"([^\"]*)\",\"robot_id\":(-?\\d+),\"x\":(-?\\d+),\"y\":(-?\\d+),"
             "\"carrying\":(true|false),\"solar_panel_deployed\":(true|false),\"sleeping\":(true|false),\"status\":(-?\\d+),\"battery\":(-?\\d+),\"scan_busy\":(true|false),\"scan_side\":(-?\\d+),\"score\":(-?\\d+),\"pc\":(-?\\d+),\"a\":(-?\\d+),\"xreg\":(-?\\d+),\"yreg\":"
-            "(-?\\d+),\"p\":(-?\\d+),\"s\":(-?\\d+)(?:,\"status_history\":\\[[^\\]]*\\])?(?:,\"has_tiny_bot\":(?:true|false))?\\}"
+            "(-?\\d+),\"p\":(-?\\d+),\"s\":(-?\\d+)(?:,\"status_history\":\\[[^\\]]*\\])?(?:,\"has_tiny_bot\":(?:true|false))?(?:,\"tiny_bots\":\\[[^\\]]*\\])?\\}"
         );
         for (std::sregex_iterator it(robots.begin(), robots.end(), robot_re), end; it != end; ++it) {
             RobotView r{};
@@ -239,6 +260,9 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> scribbles;
     bool scribbles_initialized = false;
     std::string scribble_render_mode = load_scribble_render_mode_from_config();
+    bool save_pending = false;
+    bool save_done = false;
+    std::time_t save_done_time = 0;
 
     while (!WindowShouldClose()) {
         const float dt = GetFrameTime();
@@ -305,6 +329,28 @@ int main(int argc, char** argv) {
         }
         if (IsKeyPressed(KEY_F) && active_robot_id >= 0) {
             follow_active = !follow_active;
+        }
+        if (IsKeyPressed(KEY_D) && active_robot_id >= 0) {
+            for (const RobotView& r : snap.robots) {
+                if (r.robot_id == active_robot_id) {
+                    std::string req = "{\"cmd\":\"remove_robot\",\"user_id\":\"" + json_escape_string(r.user_id) + "\"}";
+                    std::string rsp;
+                    (void)ipc.request_line(req, rsp);
+                    active_robot_id = -1;
+                    follow_active = false;
+                    break;
+                }
+            }
+        }
+        if (IsKeyPressed(KEY_P) && active_robot_id >= 0) {
+            for (const RobotView& r : snap.robots) {
+                if (r.robot_id == active_robot_id) {
+                    std::string req = "{\"cmd\":\"respawn_robot\",\"user_id\":\"" + json_escape_string(r.user_id) + "\"}";
+                    std::string rsp;
+                    (void)ipc.request_line(req, rsp);
+                    break;
+                }
+            }
         }
 
         const float wheel = GetMouseWheelMove();
@@ -435,6 +481,9 @@ int main(int argc, char** argv) {
             );
         }
         const Vector2 mouse = GetMousePosition();
+        const int ui_x = world_x + world_w_px + 20;
+        const Rectangle save_btn = {static_cast<float>(ui_x), 358.0f, 120.0f, 28.0f};
+        const Rectangle load_btn = {static_cast<float>(ui_x), 390.0f, 120.0f, 28.0f};
         int hovered = -1;
         // First pass: draw all glows behind robots (gradient via concentric circles)
         if (light_level < 0.5f) {
@@ -457,8 +506,6 @@ int main(int argc, char** argv) {
             const int px = world_x + static_cast<int>(offset.x) + r.x * tile + 3;
             const int py = world_y + static_cast<int>(offset.y) + r.y * tile + 3;
             const int body = std::max(4, tile - 6);
-            const int cx = world_x + static_cast<int>(offset.x) + r.x * tile + tile / 2;
-            const int cy = world_y + static_cast<int>(offset.y) + r.y * tile + tile / 2;
             {
                 const float robot_bright = tile_brightness(r.x, r.y);
                 const Color c = r.robot_id == active_robot_id ? Color{255, 230, 120, 255} : Color{120, 190, 250, 255};
@@ -516,8 +563,29 @@ int main(int argc, char** argv) {
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && hovered >= 0) {
             active_robot_id = hovered;
         }
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            const int mouse_y = GetMouseY();
+            const int mouse_x = GetMouseX();
+            if (CheckCollisionPointRec(mouse, save_btn) && !save_pending) {
+                save_pending = true;
+            } else if (CheckCollisionPointRec(mouse, load_btn)) {
+                std::string req = "{\"cmd\":\"load_state\",\"path\":\"saves/world_save.json\"}";
+                std::string rsp;
+                if (ipc.request_line(req, rsp) && rsp.find("\"ok\":true") != std::string::npos) {
+                    scribbles_initialized = false;
+                }
+            } else if (hovered < 0 && mouse_x >= ui_x && mouse_x < ui_x + 400) {
+                const int list_y = 428 + 24;
+                for (size_t i = 0; i < snap.robots.size(); ++i) {
+                    const int line_y = list_y + static_cast<int>(i) * 18;
+                    if (mouse_y >= line_y && mouse_y < line_y + 18) {
+                        active_robot_id = snap.robots[i].robot_id;
+                        break;
+                    }
+                }
+            }
+        }
 
-        int ui_x = world_x + world_w_px + 20;
         DrawText("ADMIN VIEWER", ui_x, 20, 24, RAYWHITE);
         char line[128];
         std::snprintf(line, sizeof(line), "Sim: %s", snap.ok ? "ONLINE" : "OFFLINE");
@@ -530,16 +598,35 @@ int main(int argc, char** argv) {
         const int clock_m = static_cast<int>((snap.time_of_day - std::floor(snap.time_of_day)) * 60.0f);
         std::snprintf(line, sizeof(line), "Time: %02d:%02d (24h)", clock_h, clock_m);
         DrawText(line, ui_x, 128, 16, {255, 220, 150, 255});
-        DrawText("Admin keys:", ui_x, 148, 18, RAYWHITE);
-        DrawText("R reset simulation (keep programs)", ui_x, 174, 16, {190, 196, 215, 255});
-        DrawText("I place random items (+20)", ui_x, 196, 16, {190, 196, 215, 255});
-        DrawText("K reset all scores", ui_x, 218, 16, {190, 196, 215, 255});
-        DrawText("+/- change CPU frequency", ui_x, 240, 16, {190, 196, 215, 255});
-        DrawText("F follow selected robot", ui_x, 262, 16, {190, 196, 215, 255});
-        DrawText("World nav: wheel zoom, middle-drag/WASD pan", ui_x, 286, 16, {190, 196, 215, 255});
+        std::snprintf(line, sizeof(line), "Days: %llu", static_cast<unsigned long long>(snap.days_elapsed));
+        DrawText(line, ui_x, 144, 16, {255, 220, 150, 255});
+        DrawText("Admin keys:", ui_x, 164, 18, RAYWHITE);
+        DrawText("R reset simulation (keep programs)", ui_x, 190, 16, {190, 196, 215, 255});
+        DrawText("I place random items (+20)", ui_x, 212, 16, {190, 196, 215, 255});
+        DrawText("K reset all scores", ui_x, 234, 16, {190, 196, 215, 255});
+        DrawText("+/- change CPU frequency", ui_x, 256, 16, {190, 196, 215, 255});
+        DrawText("F follow selected robot", ui_x, 278, 16, {190, 196, 215, 255});
+        DrawText("D remove selected robot from world", ui_x, 300, 16, {190, 196, 215, 255});
+        DrawText("P respawn selected robot", ui_x, 322, 16, {190, 196, 215, 255});
+        DrawText("World nav: wheel zoom, middle-drag/WASD pan", ui_x, 344, 16, {190, 196, 215, 255});
 
-        int y = 326;
-        DrawText("Robots:", ui_x, y, 18, RAYWHITE);
+        const bool save_hover = CheckCollisionPointRec(mouse, save_btn) && !save_pending;
+        const bool load_hover = CheckCollisionPointRec(mouse, load_btn);
+        DrawRectangleRec(save_btn, save_hover ? Color{80, 100, 140, 255} : Color{50, 60, 90, 255});
+        DrawRectangleRec(load_btn, load_hover ? Color{80, 100, 140, 255} : Color{50, 60, 90, 255});
+        DrawRectangleLinesEx(save_btn, 1.0f, {100, 130, 180, 255});
+        DrawRectangleLinesEx(load_btn, 1.0f, {100, 130, 180, 255});
+        DrawText(save_pending ? "Saving..." : "Save", static_cast<int>(save_btn.x) + (save_pending ? 28 : 42), static_cast<int>(save_btn.y) + 6, 16, RAYWHITE);
+        DrawText("Load", static_cast<int>(load_btn.x) + 42, static_cast<int>(load_btn.y) + 6, 16, RAYWHITE);
+        if (save_done) {
+            std::tm* lt = std::localtime(&save_done_time);
+            char time_buf[32];
+            std::snprintf(time_buf, sizeof(time_buf), "Saved! %02d:%02d:%02d", lt ? lt->tm_hour : 0, lt ? lt->tm_min : 0, lt ? lt->tm_sec : 0);
+            DrawText(time_buf, static_cast<int>(save_btn.x), static_cast<int>(save_btn.y) + 32, 14, {100, 220, 120, 255});
+        }
+
+        int y = 428;
+        DrawText("Robots (click to select):", ui_x, y, 18, RAYWHITE);
         y += 24;
         for (const RobotView& r : snap.robots) {
             std::snprintf(
@@ -560,6 +647,19 @@ int main(int argc, char** argv) {
         }
 
         EndDrawing();
+
+        if (save_pending) {
+            std::string req = "{\"cmd\":\"save_state\",\"path\":\"saves/world_save.json\"}";
+            std::string rsp;
+            if (ipc.request_line(req, rsp) && rsp.find("\"ok\":true") != std::string::npos) {
+                save_done = true;
+                save_done_time = std::time(nullptr);
+            }
+            save_pending = false;
+        }
+        if (save_done && std::time(nullptr) - save_done_time >= 3) {
+            save_done = false;
+        }
     }
 
     CloseWindow();

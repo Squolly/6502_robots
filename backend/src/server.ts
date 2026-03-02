@@ -1,5 +1,6 @@
 import cookieParser from "cookie-parser";
 import express from "express";
+import fs from "node:fs";
 import multer from "multer";
 import { WebSocket, WebSocketServer } from "ws";
 import http from "node:http";
@@ -483,6 +484,49 @@ app.get("/api/memory/:robotId", async (req, res) => {
   }
 });
 
+app.patch("/api/debug-mode", async (req, res) => {
+  try {
+    const enable = Boolean(req.body?.enable ?? req.query?.enable);
+    const dumpDir = path.resolve(process.cwd(), "debug_dumps");
+    const reply = (await sim.send({
+      cmd: "set_debug_mode",
+      enable: enable ? 1 : 0,
+      dump_dir: dumpDir
+    })) as { ok: boolean; debug_trace_enabled?: boolean };
+    res.json(reply);
+  } catch (error) {
+    res.status(500).json({ ok: false, error: String(error) });
+  }
+});
+
+app.get("/api/debug-dump", async (_req, res) => {
+  try {
+    const reply = (await sim.send({ cmd: "get_debug_dump" })) as {
+      ok: boolean;
+      path?: string | null;
+      has_dump?: boolean;
+    };
+    if (!reply.ok || !reply.has_dump || !reply.path) {
+      res.status(404).json({ ok: false, error: "No crash dump available" });
+      return;
+    }
+    const filePath = reply.path.startsWith("/") || /^[A-Za-z]:/.test(reply.path)
+      ? reply.path
+      : path.resolve(process.cwd(), reply.path);
+    if (!fs.existsSync(filePath)) {
+      res.status(404).json({ ok: false, error: "Crash dump file not found" });
+      return;
+    }
+    const content = fs.readFileSync(filePath, "utf8");
+    const baseName = path.basename(filePath);
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${baseName}"`);
+    res.send(content);
+  } catch (error) {
+    res.status(500).json({ ok: false, error: String(error) });
+  }
+});
+
 app.use("/", express.static("frontend/dist"));
 
 const httpServer = http.createServer(app);
@@ -499,6 +543,32 @@ wss.on("connection", (socket) => {
 async function restoreRobotsFromPersistence(): Promise<boolean> {
   // Set sim CPU to 1000 Hz on startup
   await sim.send({ cmd: "set_cpu_hz", cpu_hz: 1000 });
+
+  // Sync debug trace mode from robots_config.json so dump path matches backend cwd
+  try {
+    const configPath = path.resolve(process.cwd(), "robots_config.json");
+    const configRaw = fs.readFileSync(configPath, "utf8");
+    const config = JSON.parse(configRaw) as { debug?: { trace_enabled?: boolean } };
+    const traceEnabled = config.debug?.trace_enabled === true;
+    const dumpDir = path.resolve(process.cwd(), "debug_dumps");
+    await sim.send({ cmd: "set_debug_mode", enable: traceEnabled ? 1 : 0, dump_dir: dumpDir });
+  } catch {
+    // Config not found or invalid - ignore
+  }
+
+  // If simulation already has robots (e.g. from a load_state), do not overwrite.
+  // This prevents carried items and other in-memory state from being lost.
+  try {
+    const snap = (await sim.send({ cmd: "snapshot", scribbles_full: 0 })) as SnapshotPayload;
+    if (snap.robots && snap.robots.length > 0) {
+      // eslint-disable-next-line no-console
+      console.log(`[backend] restore: simulation has ${snap.robots.length} robots, skipping (preserve loaded state)`);
+      return true;
+    }
+  } catch {
+    // Snapshot failed - do not overwrite, retry later
+    throw new Error("snapshot failed");
+  }
 
   const userIds = listUserIds();
   // eslint-disable-next-line no-console

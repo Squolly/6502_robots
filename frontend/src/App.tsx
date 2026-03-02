@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
+type TinyBotSlot = { bot_id: number; type: "DumbBot" | "SimpleBot" | "ForkBot" | "TinyRobot"; state: "Contained" | "Deployed" | "PickedUp" };
+
 type RobotSnap = {
   user_id?: string;
   player_name?: string;
   robot_id: number;
   owner_id?: number;
+  bot_id?: number;
   is_tiny?: boolean;
   has_tiny_bot?: boolean;
   tiny_bot_type?: "DumbBot" | "SimpleBot" | "ForkBot";
+  tiny_bots?: TinyBotSlot[];
   x: number;
   y: number;
   carrying: boolean;
@@ -42,6 +46,7 @@ type Snapshot = {
   cpu_hz: number;
   daylight?: number;
   time_of_day?: number;  // 0-24h simulated clock
+  days_elapsed?: number;
   scribble_render_mode?: "background" | "text";
   scribble_revision?: number;
   scribbles_full?: number[];
@@ -119,6 +124,27 @@ function debugWindowValues(memory: number[] | null | undefined): number[] {
   return values;
 }
 
+function downloadMemoryHexDump(memory: number[], robotId: number): void {
+  const lines: string[] = [];
+  for (let addr = 0; addr < 65536; addr += 16) {
+    const addrStr = addr.toString(16).toUpperCase().padStart(4, "0");
+    const bytes = Array.from({ length: 16 }, (_, i) => {
+      const b = memory[addr + i] ?? 0;
+      return (b & 0xff).toString(16).toUpperCase().padStart(2, "0");
+    });
+    lines.push(
+      `${addrStr}   ${bytes.slice(0, 8).join(" ")}   ${bytes.slice(8, 16).join(" ")}`
+    );
+  }
+  const blob = new Blob([lines.join("\n")], { type: "text/plain" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `robot_${robotId}_memory.txt`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 function jet(value: number): string {
   const x = value / 255;
   const clamp = (v: number) => Math.max(0, Math.min(1, v));
@@ -151,8 +177,11 @@ export function App() {
   const [myMeta, setMyMeta] = useState<MyRobotMeta | null>(null);
   const [editName, setEditName] = useState("");
   const [editColor, setEditColor] = useState("#78befa");
+  const [saveMetaStatus, setSaveMetaStatus] = useState<"idle" | "saving" | "saved">("idle");
+  const [saveMetaSavedAt, setSaveMetaSavedAt] = useState<Date | null>(null);
   const [error, setError] = useState<string>("");
   const [highscores, setHighscores] = useState<HighscoreEntry[]>([]);
+  const [debugMode, setDebugMode] = useState(false);
   const worldRef = useRef<HTMLCanvasElement | null>(null);
   const dragRef = useRef<{ dragging: boolean; moved: boolean }>({ dragging: false, moved: false });
 
@@ -505,7 +534,17 @@ export function App() {
         ctx.arc(px + body - 4, py + 4, 4, 0, Math.PI * 2);
         ctx.fill();
       }
-      if (!isTiny && robot.tiny_bot_type) {
+      if (!isTiny && robot.tiny_bots && robot.tiny_bots.length > 0) {
+        const count = robot.tiny_bots.length;
+        const sq = Math.max(2, Math.floor(body * 0.18));
+        const gap = 1;
+        ctx.fillStyle = "#000";
+        for (let i = 0; i < count; i++) {
+          const sqX = px + 2 + i * (sq + gap);
+          const sqY = py + body - sq - 2;
+          ctx.fillRect(sqX, sqY, sq, sq);
+        }
+      } else if (!isTiny && robot.tiny_bot_type) {
         const count = robot.tiny_bot_type === "DumbBot" ? 1 : robot.tiny_bot_type === "SimpleBot" ? 2 : 3;
         const sq = Math.max(2, Math.floor(body * 0.18));
         const gap = 1;
@@ -665,6 +704,7 @@ export function App() {
       return;
     }
     setError("");
+    setSaveMetaStatus("saving");
     const res = await fetch("/api/robot/me", {
       method: "PATCH",
       headers: { "content-type": "application/json" },
@@ -673,9 +713,16 @@ export function App() {
     const data = (await res.json()) as { ok: boolean; error?: string };
     if (!data.ok) {
       setError(data.error ?? "failed to update robot metadata");
+      setSaveMetaStatus("idle");
       return;
     }
     await refreshMyRobotMeta();
+    setSaveMetaStatus("saved");
+    setSaveMetaSavedAt(new Date());
+    setTimeout(() => {
+      setSaveMetaStatus("idle");
+      setSaveMetaSavedAt(null);
+    }, 3000);
   }
 
   async function buyTinyBot(type: "DumbBot" | "SimpleBot" | "ForkBot"): Promise<void> {
@@ -729,7 +776,8 @@ export function App() {
             const t = displaySnapshot.time_of_day ?? 0;
             const h = Math.floor(t) % 24;
             const m = Math.floor((t % 1) * 60);
-            return `Time: ${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")} (24h)`;
+            const days = displaySnapshot.days_elapsed ?? 0;
+            return `Day ${days} · Time: ${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")} (24h)`;
           })()}
         </div>
         <canvas
@@ -827,7 +875,14 @@ export function App() {
               Color
               <input type="color" value={editColor} onChange={(e) => setEditColor(e.target.value)} />
             </label>
-            <button onClick={() => void saveMyRobotMeta()}>Save name and color</button>
+            <button onClick={() => void saveMyRobotMeta()} disabled={saveMetaStatus === "saving"}>
+              {saveMetaStatus === "saving" ? "Saving..." : "Save name and color"}
+            </button>
+            {saveMetaStatus === "saved" && saveMetaSavedAt && (
+              <p className="status" style={{ color: "#64dc78" }}>
+                Saved! {saveMetaSavedAt.toLocaleTimeString()}
+              </p>
+            )}
             <p className="status">Roboeuros (€): {myMeta?.score ?? 0}</p>
             <p className="status">
               {myMeta?.tinyBotType
@@ -935,7 +990,7 @@ export function App() {
           <h2>Robots</h2>
           <p>CPU Hz: {displaySnapshot.cpu_hz?.toFixed(1) ?? "-"}</p>
           <p>
-            Time:{" "}
+            Day {displaySnapshot.days_elapsed ?? 0} · Time:{" "}
             {(() => {
               const t = displaySnapshot.time_of_day ?? 0;
               const h = Math.floor(t) % 24;
@@ -983,10 +1038,74 @@ export function App() {
           )}
         </div>
         <div className="card">
+          <h2>Debug (PC crash trace)</h2>
+          <p className="status">
+            When enabled, traces execution. If PC jumps to &lt;0x1000 (invalid), a crash dump is written.
+          </p>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                const res = await fetch("/api/debug-mode", {
+                  method: "PATCH",
+                  headers: { "content-type": "application/json" },
+                  body: JSON.stringify({ enable: !debugMode })
+                });
+                const data = (await res.json()) as { ok: boolean; debug_trace_enabled?: boolean };
+                if (data.ok) {
+                  setDebugMode(Boolean(data.debug_trace_enabled));
+                }
+              } catch {
+                // ignore
+              }
+            }}
+          >
+            {debugMode ? "Disable debug trace" : "Enable debug trace"}
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                const res = await fetch("/api/debug-dump");
+                if (!res.ok) {
+                  const data = (await res.json()) as { error?: string };
+                  setError(data.error ?? "No crash dump available");
+                  return;
+                }
+                const blob = await res.blob();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = res.headers.get("content-disposition")?.match(/filename="([^"]+)"/)?.[1] ?? "crash_dump.txt";
+                a.click();
+                URL.revokeObjectURL(url);
+                setError("");
+              } catch (e) {
+                setError(String(e));
+              }
+            }}
+          >
+            Download crash dump
+          </button>
+          {debugMode && (
+            <p className="status">
+              Debug trace ON. If a robot&apos;s PC goes &lt;0x1000, a dump will be created.
+            </p>
+          )}
+        </div>
+        <div className="card">
           <h2>Memory</h2>
           {!memory?.ok && <p>Select a robot to view memory map.</p>}
           {memory?.ok && (
             <div>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadMemoryHexDump(memory.memory, memory.robot_id)
+                }
+              >
+                Download memory (hex)
+              </button>
               <p className="status">Debug FF40-FF4F</p>
               <div className="debugGrid">
                 {debugWindowValues(memory.memory).map((value, idx) => (
