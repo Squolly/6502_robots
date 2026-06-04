@@ -94,10 +94,16 @@ export async function saveAsmAndAssemble(
   await fs.mkdir(dir, { recursive: true });
   const asmPath = path.join(dir, "program.asm");
   const binPath = path.join(dir, "program.bin");
+  const lstPath = path.join(dir, "program.lst");
 
   await fs.writeFile(asmPath, asmContent);
   try {
-    await execFileAsync(assemblerExecutable, ["--flat", "-o", binPath, asmPath], {
+    const args = ["--flat", "-o", binPath];
+    if (assemblerExecutable.includes("64tass")) {
+      args.push("-L", lstPath);
+    }
+    args.push(asmPath);
+    await execFileAsync(assemblerExecutable, args, {
       windowsHide: true
     });
   } catch (error) {
@@ -116,6 +122,74 @@ export async function saveAsmAndAssemble(
   return binPath;
 }
 
+/**
+ * Parse ld65 map file for segment start addresses.
+ * Handles formats: "NAME  $8000  ..." or "NAME  8000  ..."
+ */
+function parseMapFile(content: string): Map<string, number> {
+  const segments = new Map<string, number>();
+  const lines = content.split(/\r?\n/);
+  let inSegmentList = false;
+  for (const line of lines) {
+    if (/^Segment list|^Name\s+Start/i.test(line)) {
+      inSegmentList = true;
+      continue;
+    }
+    if (inSegmentList && /^-+/.test(line)) continue;
+    const match = line.match(/^(\w+)\s+\$?([0-9a-fA-F]+)\s/);
+    if (match) {
+      const [, name, hex] = match;
+      const addr = parseInt(hex, 16);
+      if (addr <= 0xffff && !segments.has(name)) {
+        segments.set(name, addr);
+      }
+    }
+  }
+  return segments;
+}
+
+/**
+ * Merge ca65 listing (relative addresses) with ld65 map to produce absolute addresses.
+ * Replaces "NNNNNNr" with "0xAAAA" (absolute) in the listing.
+ */
+async function mergeListingWithMap(lstPath: string, mapPath: string): Promise<void> {
+  let mapContent: string;
+  let lstContent: string;
+  try {
+    [mapContent, lstContent] = await Promise.all([
+      fs.readFile(mapPath, "utf8"),
+      fs.readFile(lstPath, "utf8")
+    ]);
+  } catch {
+    return; // map or lst missing, skip merge
+  }
+  const segmentStarts = parseMapFile(mapContent);
+  if (segmentStarts.size === 0) return;
+
+  let currentSegment = "CODE"; // default
+  const segmentOrder = ["STARTUP", "LOWCODE", "CODE", "RODATA", "DATA", "BSS"];
+  const lines = lstContent.split(/\r?\n/);
+  const out: string[] = [];
+
+  for (const line of lines) {
+    const segMatch = line.match(/\.segment\s+["'](\w+)["']/);
+    if (segMatch) {
+      currentSegment = segMatch[1];
+    }
+    const base = segmentStarts.get(currentSegment) ?? segmentStarts.get("CODE") ?? 0x8000;
+    const addrMatch = line.match(/^([0-9a-fA-F]{6})r\s+/);
+    if (addrMatch) {
+      const rel = parseInt(addrMatch[1], 16);
+      const abs = base + rel;
+      const absStr = abs <= 0xffff ? abs.toString(16).toUpperCase().padStart(4, "0") : "????";
+      out.push(line.replace(/^[0-9a-fA-F]{6}r/, `0x${absStr}`));
+    } else {
+      out.push(line);
+    }
+  }
+  await fs.writeFile(lstPath, out.join("\n"), "utf8");
+}
+
 export async function saveCAndCompile(
   userId: number,
   cContent: Buffer,
@@ -129,6 +203,8 @@ export async function saveCAndCompile(
   const cPath = path.join(dir, "program.c");
   const cfgPath = path.join(dir, "program.cfg");
   const binPath = path.join(dir, "program.bin");
+  const lstPath = path.join(dir, "program.lst");
+  const mapPath = path.join(dir, "program.map");
 
   await fs.writeFile(cPath, cContent);
 
@@ -142,7 +218,7 @@ export async function saveCAndCompile(
     "}",
     "MEMORY {",
     "    ZP:   file = \"\", start = $0002, size = $001A, type = rw, define = yes;",
-    "    RAM:  file = %O,  start = %S,    size = $8000, type = rw, define = yes;",
+    "    RAM:  file = %O,  start = %S,    size = $7E00, type = rw, define = yes;",
     "}",
     "SEGMENTS {",
     "    ZEROPAGE: load = ZP,  type = zp;",
@@ -159,9 +235,11 @@ export async function saveCAndCompile(
 
   try {
     const startupAsmPath = path.resolve(moduleDir, "..", "cc65_startup.s");
-    await execFileAsync(cCompilerExecutable, ["-t", "none", "-O", "-C", cfgPath, "-o", binPath, startupAsmPath, cPath], {
+    const myRobotDir = path.resolve(moduleDir, "..", "..", "my_robot");
+    await execFileAsync(cCompilerExecutable, ["-t", "none", "-O", "-I", myRobotDir, "-C", cfgPath, "-l", lstPath, "-Wl", `-m,${mapPath}`, "-o", binPath, startupAsmPath, cPath], {
       windowsHide: true
     });
+    await mergeListingWithMap(lstPath, mapPath);
   } catch (error) {
     const withStreams = error as { stderr?: string; stdout?: string; message?: string };
     const msg = (withStreams.stderr ?? withStreams.stdout ?? withStreams.message ?? "C compilation failed")

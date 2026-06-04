@@ -17,6 +17,7 @@ struct RobotCommand {
     bool grab = false;
     bool drop = false;
     bool write = false;
+    bool read = false;
     bool function = false;
     uint8_t function_arg = 0;
 };

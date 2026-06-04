@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 #include "cpu/6502.hpp"
@@ -57,6 +58,18 @@ class TinyRobot : public IRobot {
     const std::array<float, 8192>& pc_trail() const noexcept;
 
     void reset_pc_to_start() noexcept;
+
+    void restore_state(
+        GridPos pos, bool carrying, uint16_t battery, bool solar_panel_deployed, bool sleeping,
+        uint32_t timer_ms, uint16_t rand_state,
+        const uint8_t* mem, size_t mem_size,
+        uint16_t pc, uint8_t a, uint8_t x, uint8_t y, uint8_t p, uint8_t s
+    ) noexcept;
+
+    uint16_t* debug_pc_ptr() noexcept override { return &cpu_.reg.PC; }
+    uint8_t* debug_s_ptr() noexcept override { return &cpu_.reg.S; }
+    uint8_t* debug_mem_ptr() noexcept override { return bus_.mem.data(); }
+    size_t debug_mem_size() noexcept override { return bus_.mem.size(); }
 
   private:
     static constexpr uint16_t kMmioBase = 0x1F00;

@@ -36,6 +36,24 @@
       },
       "problemMatcher": ["$gcc"],
       "group": "build"
+    },
+    {
+      "label": "Compile all user programs",
+      "type": "shell",
+      "command": "cd \"${workspaceFolder}\" && ./scripts/compile_user_program.sh all",
+      "options": {
+        "shell": {
+          "executable": "E:\\MSYS2\\usr\\bin\\bash.exe",
+          "args": ["--login", "-i", "-c"]
+        },
+        "env": {
+          "MSYSTEM": "UCRT64",
+          "CHERE_INVOKING": "1",
+          "MSYS2_PATH_TYPE": "inherit"
+        }
+      },
+      "problemMatcher": ["$gcc"],
+      "group": "build"
     }
   ]
 }

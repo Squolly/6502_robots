@@ -16,7 +16,7 @@ This project runs a robot world (`256x256`) where each robot is controlled by it
 - `0xFFF2-0xFFF3` low voltage threshold (interrupt triggers when battery <= threshold)
 - `0xFF18` daylight sensor (read-only, 0=night, 255=day)
 - `0xFF1A-0xFF1B` wake interrupt handler address (for sleep/wake)
-- `0xFF01` bit4: FUNCTION command (`FF64`=0 deploy solar, `FF64`=1 stow, `FF64`=2 sleep, `FF64`=3 wake)
+- `0xFF01` bit4: FUNCTION command (`FF5F`=0 deploy solar, `FF5F`=1 stow, `FF5F`=2 sleep, `FF5F`=3 wake)
 - `0xFF32` scanner range (read-only effective value `7`)
 - `0xFF33` scanner latency (read-only effective value `10`)
 
@@ -35,12 +35,16 @@ pacman -S --needed \
 
 ## Build
 
-From repository root:
+**Important:** The build must run in the **MSYS2 UCRT64** environment. See [BUILD.md](BUILD.md) for details and alternate invocations (PowerShell, VS Code).
+
+From repository root (in MSYS2 UCRT64 bash):
 
 ```bash
 cmake --preset ucrt64-debug
 cmake --build build/ucrt64-debug -j
 ```
+
+Or use the helper scripts: `./scripts/build.sh` (bash) or `.\scripts\build.ps1` (PowerShell).
 
 ## Run
 
@@ -185,8 +189,8 @@ Robots can deploy a solar panel to charge their battery. Configure the charge ra
 ```
 
 - `charge_per_second`: Battery units added per wall-clock second while solar panel is deployed (default: 2000).
-- Deploy: set `FF64=0`, set `FF01` bit4. Robot is immobilized and charges.
-- Stow: set `FF64=1`, set `FF01` bit4. Robot returns to normal operation.
+- Deploy: set `FF5F=0`, set `FF01` bit4. Robot is immobilized and charges.
+- Stow: set `FF5F=1`, set `FF01` bit4. Robot returns to normal operation.
 - Solar charging is scaled by daylight (0xFF18): at night no charge, at day full rate.
 
 ## Start cash (Roboeuros)
@@ -222,7 +226,7 @@ Configure the day-night cycle in `robots_config.json`:
 - `transition_seconds`: Blend duration between day and night.
 - `wake.interval_seconds`: For testing, sleeping robots with a non-zero wake handler (0xFF1A/0xFF1B) receive a wake signal every N seconds (default 10).
 
-Sleep: set `FF64=2`, set `FF01` bit4. Wake: set `FF64=3`, set `FF01` bit4. Read daylight at `0xFF18` (0=night, 255=day).
+Sleep: set `FF5F=2`, set `FF01` bit4. Wake: set `FF5F=3`, set `FF01` bit4. Read daylight at `0xFF18` (0=night, 255=day).
 
 ### Build C++ simulation server
 

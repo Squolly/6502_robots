@@ -160,4 +160,12 @@ void DumbBot::set_pending_command(RobotCommand cmd, uint8_t wch, uint8_t wr, uin
     has_pending_cmd_ = true;
 }
 
+void DumbBot::restore_state(GridPos pos, bool carrying, bool solar_panel_deployed, bool sleeping, uint8_t status) noexcept {
+    pos_ = pos;
+    carrying_ = carrying;
+    solar_panel_deployed_ = solar_panel_deployed;
+    sleeping_ = sleeping;
+    status_ = status;
+}
+
 } // namespace game

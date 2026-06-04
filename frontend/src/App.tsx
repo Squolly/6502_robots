@@ -184,6 +184,7 @@ export function App() {
   const [error, setError] = useState<string>("");
   const [highscores, setHighscores] = useState<HighscoreEntry[]>([]);
   const [debugMode, setDebugMode] = useState(false);
+  const [showForestTiles, setShowForestTiles] = useState(false);
   const [forestTilesImg, setForestTilesImg] = useState<HTMLImageElement | null>(null);
   const worldRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -384,15 +385,18 @@ export function App() {
     const tileRows = 6;
     const srcTileW = forestTilesImg ? forestTilesImg.width / tileCols : 0;
     const srcTileH = forestTilesImg ? forestTilesImg.height / tileRows : 0;
-    const tileIndexFor = (gx: number, gy: number): number =>
-      ((gx * 31 + gy) * 17 + 1) % 3;
+    const tileIndexFor = (gx: number, gy: number): number => {
+      let h = (gx * 374761393 + gy * 668265263) >>> 0;
+      h = (h ^ (h >>> 13)) * 1274126177;
+      return ((h ^ (h >>> 16)) >>> 0) % 3;
+    };
     for (let y = 0; y < snap.world.h; y += 1) {
       for (let x = 0; x < snap.world.w; x += 1) {
         const tileBright = tileBrightness(x, y);
         if (tileBright <= skipThreshold) continue;
         const dx = offsetX + x * tile;
         const dy = offsetY + y * tile;
-        if (forestTilesImg && srcTileW > 0 && srcTileH > 0) {
+        if (showForestTiles && forestTilesImg && srcTileW > 0 && srcTileH > 0) {
           const tileIndex = tileIndexFor(x, y);
           const sx = tileIndex * srcTileW;
           const sy = 0;
@@ -694,7 +698,8 @@ export function App() {
     worldCanvasSize.h,
     worldCanvasSize.w,
     fallbackSnapshot,
-    forestTilesImg
+    forestTilesImg,
+    showForestTiles
   ]);
 
   async function login(): Promise<void> {
@@ -799,6 +804,14 @@ export function App() {
           <button disabled={activeRobotId == null} onClick={() => setFollowActive((f) => !f)}>
             {followActive ? "Stop follow bot (F)" : "Follow bot (F)"}
           </button>
+          <label style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 8 }}>
+            <input
+              type="checkbox"
+              checked={showForestTiles}
+              onChange={(e) => setShowForestTiles(e.target.checked)}
+            />
+            Forest tiles
+          </label>
         </div>
         <p className="status">Pan: WASD / Arrow keys / mouse drag</p>
         {error && <p className="error">{error}</p>}

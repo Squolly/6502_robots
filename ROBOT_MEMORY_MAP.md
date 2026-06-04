@@ -10,7 +10,7 @@ This document describes the robot control/status interface mapped into the last 
 | Address | Name | R/W | Description |
 |---|---|---|---|
 | `0xFF00` | `MOVE_DIRECTION` | R/W | Direction for next move command. Values: `0=none`, `1=up`, `2=right`, `3=down`, `4=left`. |
-| `0xFF01` | `COMMAND` | R/W | Command bits (one-shot): `bit0=move`, `bit1=grab`, `bit2=drop`, `bit3=write`, `bit4=function`. |
+| `0xFF01` | `COMMAND` | R/W | Command bits (one-shot): `bit0=move`, `bit1=grab`, `bit2=drop`, `bit3=write`, `bit4=function`, `bit5=read`. |
 | `0xFF02` | `STATUS` | R | Result flags set by world after command processing. |
 | `0xFF10` | `POS_X_LO` | R | Robot X position low byte. |
 | `0xFF11` | `POS_X_HI` | R | Robot X position high byte. |
@@ -41,9 +41,9 @@ This document describes the robot control/status interface mapped into the last 
 | `0xFF33` | `SCAN_LATENCY_INSTR` | R | Effective scan latency in CPU instructions. Fixed to `10` (writes ignored by world logic). |
 | `0xFF34` | `SCAN_REMAIN_LO` | R | Remaining scan latency countdown low byte. |
 | `0xFF35` | `SCAN_REMAIN_HI` | R | Remaining scan latency countdown high byte. |
+| `0xFF5F` | `FUNCTION_ARG` | R/W | For FUNCTION command: `0`=deploy solar panel, `1`=stow solar panel, `2`=sleep, `3`=wake, etc. Placed before argument block (FF60-FF6F). |
 | `0xFF60 - 0xFF6F` | `SYS_ARG0..SYS_ARGF` | R/W | General syscall argument registers. |
-| `0xFF64` | `FUNCTION_ARG` | R/W | For FUNCTION command: `0`=deploy solar panel, `1`=stow solar panel, `2`=sleep, `3`=wake. |
-| `0xFF70` | `SYS_RETURN` | R/W | General syscall return value. `0`=success, non-zero=error code. Written by syscall handlers. |
+| `0xFF70 - 0xFF7F` | `SYS_RETURN0..SYS_RETURNF` | R/W | 16-byte return region for multi-value syscalls. `FF70`=primary result; extended functions use `FF71`-`FF7F` for additional data (little-endian multi-byte values). |
 
 ## Command bits (`0xFF01`)
 
@@ -57,23 +57,26 @@ This document describes the robot control/status interface mapped into the last 
   - Special case: dropping on score zones `(0,0)..(4,0)` consumes the item and awards 1 point.
 - `bit3` (`0x08`) `WRITE`
   - Writes a scribble to the world background layer at the robot's current tile.
+- `bit5` (`0x20`) `READ`
+  - Reads the scribble at the robot's current tile. Returns char, red, green, blue in `FF70`-`FF73` (same layout as WRITE arguments).
   - Uses syscall argument registers:
     - `FF60` = ASCII character (`0..255`)
     - `FF61` = red (`0..255`)
     - `FF62` = green (`0..255`)
     - `FF63` = blue (`0..255`)
 - `bit4` (`0x10`) `FUNCTION`
-  - Performs a function based on `FF64` (FUNCTION_ARG):
+  - Performs a function based on `FF5F` (FUNCTION_ARG):
     - `0` = deploy solar panel (robot immobilized, battery charges at configurable rate)
     - `1` = stow solar panel (return to normal operation)
     - `2` = sleep (CPU halts, no battery consumption; wake interrupt can resume)
     - `3` = wake (clear sleep state)
     - `4` = legacy no-op (spawn is now implicit in deploy)
-    - `5` = write byte to tiny bot memory (only when contained, SimpleBot). Args: `FF60`=addr_lo, `FF61`=addr_hi, `FF62`=byte
-    - `6` = deploy tiny bot. If owned but not yet spawned: creates and deploys. If contained or picked up: releases into world. `FF70`: 0=ok, 1=no tiny to deploy (buy first).
-    - `7` = send command to DumbBot (only when DumbBot deployed). Args: `FF60`=cmd (1=up,2=right,3=down,4=left,5=grab,6=drop,7=write), `FF61`=ch, `FF62`=r, `FF63`=g, `FF65`=b (for write)
-    - `8` = buy tiny bot. Args: `FF60`=type (1=DumbBot 5€, 2=SimpleBot 25€, 3=ForkBot 100€). `FF70`=return: 0=ok, 1=insufficient Roboeuros, 2=invalid type, 3=already own.
-    - `9` = sell tiny bot. Args: `FF60`=ignored (reused). `FF70`=return: 0=ok, 4=nothing to sell. Full refund (5/25/100€).
+    - `5` = write byte to tiny bot memory (only when contained, SimpleBot). Args: `FF60`=bot_id, `FF61`=addr_lo, `FF62`=addr_hi, `FF63`=byte
+    - `6` = deploy tiny bot. Args: `FF60`=bot_id. If owned but not yet spawned: creates and deploys. If contained or picked up: releases into world. `FF70`: 0=ok, 1=no tiny to deploy (buy first).
+    - `7` = send command to DumbBot (only when DumbBot deployed). Args: `FF60`=bot_id, `FF61`=cmd (1=up,2=right,3=down,4=left,5=grab,6=drop,7=write,8=scan,9=read), `FF62`=ch/side, `FF63`=r/mask, `FF64`=g, `FF65`=b (for write). For cmd=8 (scan): `FF62`=side (3-16), `FF63`=mask (bit0=robot, bit1=item, bit2=wall). Timeout: side²×100 owner CPU cycles. Result in `FF70`-`FF73` when done (0=found, 0xFF=nothing; id, param, dist). For cmd=9 (read): returns scribble at DumbBot position in `FF70`-`FF73` (char, r, g, b).
+    - `10` = query DumbBot (only when DumbBot deployed). Args: `FF60`=bot_id, `FF61`=query type: `0`=status. Returns: `FF70`=0 ok, 1 no DumbBot; `FF71`-`FF72`=pos_x; `FF73`-`FF74`=pos_y; `FF75`=item_type_held (0=none, 2=item); `FF76`=item_param; `FF77`=scan_busy (0=idle, 1=scanning).
+    - `8` = buy tiny bot. Args: `FF60`=bot_id (slot index 0..255), `FF61`=type (1=DumbBot 5€, 2=SimpleBot 25€, 3=ForkBot 100€). `FF70`=return: 0=ok, 1=insufficient, 2=invalid type, 3=invalid bot_id, 5=slot occupied. `FF71`=assigned bot_id on success.
+    - `9` = sell tiny bot. Args: `FF60`=bot_id. `FF70`=return: 0=ok, 4=nothing to sell. Full refund (5/25/100€).
 
 ## Status bits (`0xFF02`)
 
@@ -88,8 +91,29 @@ This document describes the robot control/status interface mapped into the last 
 
 ## Function syscall convention
 
+- **Function selector**: `FF5F` (FUNCTION_ARG) selects which function to run (0=deploy solar, 1=stow, 2=sleep, 3=wake, 5=write mem, 6=deploy, 7=send cmd, 8=buy, 9=sell, 10=query).
 - **Arguments**: `FF60`–`FF6F` (SYS_ARG0..SYS_ARGF) are reused per function. Each function documents which args it uses.
-- **Return value**: `FF70` (SYS_RETURN) is the general return register for function syscalls. `0` = success, non-zero = error code. Future functions will use this register consistently.
+- **Return value**: `FF70` (SYS_RETURN0) is the primary return register. `0` = success, non-zero = error code. `FF70`-`FF7F` (SYS_RETURN0..SYS_RETURNF) form a 16-byte region for multi-value returns.
+
+### Argument and return overview (FF60–FF7F)
+
+| Command/Function | FF60 | FF61 | FF62 | FF63 | FF64 | FF65 |
+| ---------------- | ---- | ---- | ---- | ---- | ---- | ---- |
+| WRITE (bit3) | char | red | green | blue | - | - |
+| READ (bit5) | - | - | - | - | - | - |
+| F0 deploy solar | - | - | - | - | - | - |
+| F1 stow solar | - | - | - | - | - | - |
+| F2 sleep | - | - | - | - | - | - |
+| F3 wake | - | - | - | - | - | - |
+| F4 legacy no-op | - | - | - | - | - | - |
+| F5 write mem | bot_id | addr_lo | addr_hi | byte | - | - |
+| F6 deploy | bot_id | - | - | - | - | - |
+| F7 send cmd | bot_id | cmd | ch/side | r/mask | g | b |
+| F8 buy | bot_id (slot) | type | - | - | - | - |
+| F9 sell | bot_id | - | - | - | - | - |
+| F10 query | bot_id | query_type | - | - | - | - |
+
+**Returns (FF70–FF7F):** F6/F8/F9/F10 use FF70=status; F7 cmd=8 uses FF70–FF73 (found, id, param, dist); F7 cmd=9 (read) uses FF70–FF73 (char, r, g, b); F10 uses FF71–FF77 (pos_x, pos_y, item_held, item_param, scan_busy). READ (bit5) uses FF70–FF73 (char, r, g, b).
 
 ## Position registers (16-bit)
 
@@ -125,6 +149,7 @@ Commands are acknowledged and cleared by the world after processing:
 - `MOVE_DIRECTION` is reset to `0` after processing move.
 - Grab/drop bits are cleared after each attempt.
 - Write bit (`bit3`) is cleared after each write attempt.
+- Read bit (`bit5`) is cleared after each read; result is written to `FF70`-`FF73` (char, red, green, blue).
 
 Typical robot program flow:
 
@@ -160,6 +185,11 @@ Typical robot program flow:
   - `id=1` robot: `param = robot_id`
   - `id=2` item: `param = item value` (currently initialized to `1`)
   - `id=3` wall/env_object: `param = 1` (`1` currently means wall)
+
+## DumbBot scan (FUNCTION 7, cmd=8)
+
+- **Mask bits** (bit set = consider that entity type): bit0 (`0x01`)=robot, bit1 (`0x02`)=item, bit2 (`0x04`)=wall. `0x07`=all.
+- **Result** (when scan completes, written to owner's `FF70`-`FF73`): `FF70`=0 found, `0xFF` nothing found; `FF71`=entity id; `FF72`=param; `FF73`=distance (Manhattan, 0-255). Nothing found: all four bytes `0xFF`.
 
 ## Scanner semantics
 
@@ -207,8 +237,8 @@ The robot can trigger an interrupt when battery drops to or below a programmable
 
 Robots can enter a sleep state to halt the CPU and stop battery consumption:
 
-- **Sleep**: Set `FF64=2`, set `FF01` bit4 (FUNCTION). Robot CPU halts, no battery drain.
-- **Wake**: Set `FF64=3`, set `FF01` bit4 to clear sleep (or use wake interrupt).
+- **Sleep**: Set `FF5F=2`, set `FF01` bit4 (FUNCTION). Robot CPU halts, no battery drain.
+- **Wake**: Set `FF5F=3`, set `FF01` bit4 to clear sleep (or use wake interrupt).
 - **Wake handler**: Write address to `0xFF1A-0xFF1B` (little-endian). When a wake signal fires (e.g. test trigger every 10 seconds), the simulation jumps the CPU to this handler and clears sleep.
 - **Test trigger**: For development, sleeping robots with non-zero wake handler receive a wake signal every `wake.interval_seconds` (default 10) from config.
 
@@ -231,7 +261,7 @@ Robots can enter a sleep state to halt the CPU and stop battery consumption:
 
 ## Tiny Bot
 
-Main robots can spawn a single **tiny bot** sub-robot. Three types: DumbBot (command-driven), SimpleBot (6502+64KB, VM later), ForkBot (full fork). Tiny bots do not collide with their owner.
+Main robots can spawn multiple **tiny bots** (up to 256 per owner). Three types: DumbBot (command-driven), SimpleBot (6502+64KB, VM later), ForkBot (full fork). Tiny bots do not collide with their owner. Each bot is identified by slot index (bot_id) 0..255.
 
 ### Tiny bot lifecycle
 
@@ -265,10 +295,15 @@ Same register layout as main robot, but at `0x1F00 + reg`:
 - `0x1E01...`: entries (same format as main)
 - Max write pointer clamped to `0x1EFC` (4 bytes per entry)
 
+### Tiny bot functions (FF60 = bot_id)
+
+For all tiny bot functions (F5, F6, F7, F8, F9, F10), `FF60` is the bot_id (slot index 0..255). Other arguments shift to FF61, FF62, etc.
+
 ### FUNCTION 5 (write) arguments
 
-- `FF60` = target address low byte
-- `FF61` = target address high byte
-- `FF62` = byte value to write
+- `FF60` = bot_id
+- `FF61` = target address low byte
+- `FF62` = target address high byte
+- `FF63` = byte value to write
 
 Only valid when tiny bot is **contained**.

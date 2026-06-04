@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #include "game/grid.hpp"
@@ -46,6 +47,15 @@ class IRobot {
 
     virtual bool is_tiny() const noexcept = 0;
     virtual void reset_pc_to_start() noexcept {}
+
+    /** Debug: pointer to PC (nullptr if not a 6502 robot). Used for crash tracing. */
+    virtual uint16_t* debug_pc_ptr() noexcept { return nullptr; }
+    /** Debug: pointer to stack pointer S (nullptr if not available). Used for crash dump analysis. */
+    virtual uint8_t* debug_s_ptr() noexcept { return nullptr; }
+    /** Debug: pointer to memory (nullptr if not available). Used for crash tracing. */
+    virtual uint8_t* debug_mem_ptr() noexcept { return nullptr; }
+    /** Debug: memory size in bytes (0 if not available). */
+    virtual size_t debug_mem_size() noexcept { return 0; }
 };
 
 } // namespace game

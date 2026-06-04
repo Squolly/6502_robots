@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -57,6 +58,18 @@ class Robot : public IRobot {
     uint8_t read_memory(uint16_t addr) const noexcept override;
     void write_memory(uint16_t addr, uint8_t value) noexcept override;
     bool is_tiny() const noexcept override { return false; }
+
+    void restore_state(
+        GridPos pos, bool carrying, uint16_t battery, bool solar_panel_deployed, bool sleeping,
+        uint32_t timer_ms, uint16_t rand_state,
+        const uint8_t* mem, size_t mem_size,
+        uint16_t pc, uint8_t a, uint8_t x, uint8_t y, uint8_t p, uint8_t s
+    ) noexcept;
+
+    uint16_t* debug_pc_ptr() noexcept override { return &cpu_.reg.PC; }
+    uint8_t* debug_s_ptr() noexcept override { return &cpu_.reg.S; }
+    uint8_t* debug_mem_ptr() noexcept override { return bus_.mem.data(); }
+    size_t debug_mem_size() noexcept override { return bus_.mem.size(); }
 
   private:
     void load_program(const std::vector<uint8_t>& program, uint16_t load_addr) noexcept;

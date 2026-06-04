@@ -1,6 +1,7 @@
 #include "game/fork_bot.hpp"
 
 #include <algorithm>
+#include <cstring>
 
 namespace game {
 
@@ -68,6 +69,16 @@ void ForkBot::step_instruction() noexcept {
     if (battery_level_ == 0) {
         return;
     }
+    if (solar_panel_deployed_) {
+        const uint16_t pc = cpu_.reg.PC;
+        if (pc < pc_trail_.size()) {
+            pc_trail_[pc] = 1.0f;
+        }
+        cpu_.step();
+        refresh_random_regs();
+        ++cpu_steps_since_update_;
+        return;
+    }
 
     const uint16_t pc = cpu_.reg.PC;
     if (pc < pc_trail_.size()) {
@@ -96,6 +107,7 @@ RobotCommand ForkBot::consume_command() noexcept {
     result.grab = (read_mmio(mmio::reg::kCommand) & mmio::CmdGrab) != 0;
     result.drop = (read_mmio(mmio::reg::kCommand) & mmio::CmdDrop) != 0;
     result.write = (read_mmio(mmio::reg::kCommand) & mmio::CmdWrite) != 0;
+    result.read = (read_mmio(mmio::reg::kCommand) & mmio::CmdRead) != 0;
     result.function = (read_mmio(mmio::reg::kCommand) & mmio::CmdFunction) != 0;
     result.function_arg = read_mmio(mmio::reg::kFunctionArg);
     return result;
@@ -209,6 +221,35 @@ const Bus& ForkBot::bus() const noexcept {
 
 const ForkBot::CpuRegisters& ForkBot::registers() const noexcept {
     return cpu_.reg;
+}
+
+void ForkBot::restore_state(
+    GridPos pos, bool carrying, uint16_t battery, bool solar_panel_deployed, bool sleeping,
+    uint32_t timer_ms, uint16_t rand_state,
+    const uint8_t* mem, size_t mem_size,
+    uint16_t pc, uint8_t a, uint8_t x, uint8_t y, uint8_t p, uint8_t s
+) noexcept {
+    pos_ = pos;
+    carrying_ = carrying;
+    battery_level_ = battery;
+    solar_panel_deployed_ = solar_panel_deployed;
+    sleeping_ = sleeping;
+    timer_ms_ = timer_ms;
+    rand_state_ = rand_state;
+    if (mem != nullptr && mem_size > 0) {
+        std::memcpy(bus_.mem.data(), mem, std::min(mem_size, bus_.mem.size()));
+    }
+    cpu_.reg.PC = pc;
+    cpu_.reg.A = a;
+    cpu_.reg.X = x;
+    cpu_.reg.Y = y;
+    cpu_.reg.P = p;
+    cpu_.reg.S = s;
+    sync_state_to_mmio();
+    write_mmio(mmio::reg::kTimerMs0, static_cast<uint8_t>(timer_ms_ & 0xFF));
+    write_mmio(mmio::reg::kTimerMs1, static_cast<uint8_t>((timer_ms_ >> 8) & 0xFF));
+    write_mmio(mmio::reg::kTimerMs2, static_cast<uint8_t>((timer_ms_ >> 16) & 0xFF));
+    write_mmio(mmio::reg::kTimerMs3, static_cast<uint8_t>((timer_ms_ >> 24) & 0xFF));
 }
 
 void ForkBot::decay_pc_trail(double dt_seconds) noexcept {

@@ -1,77 +1,11 @@
 /* C equivalent of my_robot/target.asm for the 6502 robot MMIO. */
 
+#include "robot.h"
+
 #define TARGET_X 3u
 #define TARGET_Y 5u
 
-#define DIR_UP 1u
-#define DIR_RIGHT 2u
-#define DIR_DOWN 3u
-#define DIR_LEFT 4u
-
-#define CMD_MOVE 1u
-#define CMD_GRAB 2u
-#define CMD_DROP 4u
-#define CMD_WRITE 8u
-#define CMD_FUNCTION 16u
-
-/* 6502 interrupt prologue/epilogue - must use macros (no JSR) so stack stays correct */
-#define IRQ_SAVE_REGS() do { \
-    __asm__("sei"); \
-    __asm__("pha"); __asm__("txa"); __asm__("pha"); __asm__("tya"); __asm__("pha"); \
-} while (0)
-#define IRQ_RESTORE_REGS() do { \
-    __asm__("pla"); __asm__("tay"); __asm__("pla"); __asm__("tax"); __asm__("pla"); \
-} while (0)
-
-typedef unsigned char u8; 
-typedef signed char s8; 
-
-static volatile u8* const REG_DIR = (u8*)0xFF00;
-static volatile u8* const REG_CMD = (u8*)0xFF01;
-static volatile u8* const REG_STATUS = (u8*)0xFF02;
-static volatile u8* const REG_POS_X = (u8*)0xFF10;
-static volatile u8* const REG_POS_Y = (u8*)0xFF12;
-static volatile u8* const REG_CARRYING = (u8*)0xFF14;
-static volatile u8* const REG_ITEM_HERE = (u8*)0xFF15;
-static volatile u8* const REG_BATTERY_LO = (u8*)0xFF16;
-static volatile u8* const REG_BATTERY_HI = (u8*)0xFF17;
-static volatile u8* const REG_SCORE_LO = (u8*)0xFF26;
-static volatile u8* const REG_SCORE_HI = (u8*)0xFF27;
-static volatile u8* const REG_LOW_BATTERY_HANDLER_LO = (u8*)0xFFF0;
-static volatile u8* const REG_LOW_BATTERY_HANDLER_HI = (u8*)0xFFF1;
-static volatile u8* const REG_LOW_BATTERY_THRESHOLD_LO = (u8*)0xFFF2;
-static volatile u8* const REG_LOW_BATTERY_THRESHOLD_HI = (u8*)0xFFF3;
-static volatile u8* const TIMER_MS = (u8*)0xFF20;
-static volatile u8* const REG_RAND = (u8*)0xFF24;
-static volatile u8* const REG_DAYLIGHT = (u8*)0xFF18;
-static volatile u8* const REG_WAKE_HANDLER_LO = (u8*)0xFF1A;
-static volatile u8* const REG_WAKE_HANDLER_HI = (u8*)0xFF1B;
-
-
-static volatile u8* const REG_SCAN_CTRL = (u8*)0xFF30;
-static volatile u8* const REG_SCAN_STATUS = (u8*)0xFF31;
-static volatile u8* const REG_SCAN_RANGE = (u8*)0xFF32;
-
-static volatile u8* const REG_SCAN_LATENCY = (u8*)0xFF33;
-static volatile u8* const REG_SCAN_TIMEOUT = (u8*)0xFF34;
-
-static volatile u8* const REG_DEBUG = (u8*)0xFF40;
-static volatile u8* const REG_ARG = (u8*)0xFF60;
-static volatile u8* const REG_FUNCTION_ARG = (u8*)0xFF64;
-static volatile u8* const REG_RETURN = (u8*)0xFF70;
-
-
-static u8 state; 
-
-typedef struct ScanItem {
-    u8 id; 
-    s8 rel_x; 
-    s8 rel_y; 
-    u8 param; // meaning depends on id (item value / robot id / env object type)
-} ScanItem; 
-
-static volatile u8* const SCAN_FOUND = (u8*)0xFE00;
-static volatile ScanItem* const SCAN_PAGE = (volatile ScanItem*)0xFE01;
+static u8 state;
 
 enum {
     STATE_SEARCH=0, 
@@ -79,12 +13,6 @@ enum {
     STATE_PICKUP, 
     STATE_BRINGBACK
 };
-
-enum {
-    ITEM_TYPE_ROBOT=1, 
-    ITEM_TYPE_ITEM=2, 
-    ITEM_TYPE_WALL=3
-}; 
 
 static u8 step_toward_target(u8 target_x, u8 target_y) {
   u8 x = *REG_POS_X;
@@ -380,7 +308,7 @@ static void bringback_item(void) {
 static void low_voltage_handler(void) {
     IRQ_SAVE_REGS();
 
-    *REG_FUNCTION_ARG = 0;  /* deploy solar panel (FUNCTION uses 0xFF64, not 0xFF60) */
+    *REG_FUNCTION_ARG = 0;  /* deploy solar panel (FUNCTION uses 0xFF5F) */
     *REG_CMD = CMD_FUNCTION;
     while (*REG_CMD & CMD_FUNCTION) { }  /* wait for world to process */
 

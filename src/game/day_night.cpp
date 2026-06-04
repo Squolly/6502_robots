@@ -37,7 +37,10 @@ void DayNightClock::load_config() noexcept {
     buf << in.rdbuf();
     const std::string json = buf.str();
 
-    const size_t day_night_pos = json.find("\"day_night\"");
+    size_t day_night_pos = json.find("\"daylight\"");
+    if (day_night_pos == std::string::npos) {
+        day_night_pos = json.find("\"day_night\"");
+    }
     if (day_night_pos != std::string::npos) {
         const std::string fragment = json.substr(day_night_pos);
         day_length_ = parse_json_double(fragment, "day_length_seconds", 720.0);
@@ -61,6 +64,7 @@ void DayNightClock::tick() noexcept {
     while (elapsed >= cycle_length) {
         start_time_ += std::chrono::duration_cast<Clock::duration>(Duration(cycle_length));
         elapsed -= cycle_length;
+        ++days_elapsed_;
     }
     elapsed_in_day_ = elapsed;
 
@@ -97,6 +101,30 @@ float DayNightClock::time_of_day_24h() const noexcept {
     }
     const float frac = static_cast<float>(elapsed_in_day_ / cycle);
     return std::fmod(frac * 24.0f + 6.0f, 24.0f);  // 6:00 at start of day
+}
+
+uint64_t DayNightClock::days_elapsed() const noexcept {
+    return days_elapsed_;
+}
+
+double DayNightClock::elapsed_in_day_seconds() const noexcept {
+    return elapsed_in_day_;
+}
+
+void DayNightClock::set_days_elapsed(uint64_t days) noexcept {
+    days_elapsed_ = days;
+}
+
+void DayNightClock::set_elapsed(double seconds) noexcept {
+    const double cycle = day_duration_ + transition_seconds_ + night_duration_ + transition_seconds_;
+    if (cycle <= 0.0) {
+        return;
+    }
+    elapsed_in_day_ = std::fmod(seconds, cycle);
+    if (elapsed_in_day_ < 0.0) {
+        elapsed_in_day_ += cycle;
+    }
+    start_time_ = Clock::now() - std::chrono::duration_cast<Clock::duration>(Duration(elapsed_in_day_));
 }
 
 } // namespace game

@@ -49,14 +49,35 @@ class World {
     const std::vector<Item>& items() const noexcept;
     bool scanner_busy(int robot_id) const noexcept;
     int scanner_side(int robot_id) const noexcept;
+    int scanner_remaining(int robot_id) const noexcept;
     int score_for_robot(int robot_id) const noexcept;
     void set_robot_score(int robot_id, int score) noexcept;
     bool deduct_score(int robot_id, int amount) noexcept;
     std::vector<std::pair<int, int>> all_scores() const noexcept;
     void reset_scores(int value = 0) noexcept;
     const std::vector<ScribbleCell>& scribbles() const noexcept;
+    const std::vector<uint64_t>& scribble_cell_revisions() const noexcept;
     uint64_t scribble_revision() const noexcept;
     std::vector<ScribbleDelta> scribble_deltas_since(uint64_t since_revision) const noexcept;
+    ScribbleCell get_scribble(GridPos p) const noexcept;
+
+    void set_items(const std::vector<Item>& items) noexcept;
+    void set_scribbles_and_revision(
+        const std::vector<ScribbleCell>& scribbles,
+        const std::vector<uint64_t>& cell_revision,
+        uint64_t revision
+    ) noexcept;
+    void set_scan_state(int robot_id, bool busy, int remaining_instr, int side) noexcept;
+
+    struct NearestScanResult {
+        uint8_t id = 0;
+        uint8_t param = 0;
+        uint8_t dist = 0;
+        bool found = false;
+    };
+    NearestScanResult find_nearest_entity_for_scan(
+        GridPos center, int side, uint8_t mask, const std::vector<IRobot*>& robots, int ignore_robot_id = -1
+    ) const noexcept;
 
   private:
     struct ScanState {

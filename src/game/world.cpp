@@ -116,6 +116,13 @@ int World::scanner_side(int robot_id) const noexcept {
     return scan_states_[static_cast<size_t>(robot_id)].side;
 }
 
+int World::scanner_remaining(int robot_id) const noexcept {
+    if (robot_id < 0 || static_cast<size_t>(robot_id) >= scan_states_.size()) {
+        return 0;
+    }
+    return scan_states_[static_cast<size_t>(robot_id)].remaining_instr;
+}
+
 int World::score_for_robot(int robot_id) const noexcept {
     if (robot_id < 0 || static_cast<size_t>(robot_id) >= robot_scores_.size()) {
         return 0;
@@ -166,8 +173,40 @@ void World::reset_scores(int value) noexcept {
     std::fill(robot_scores_.begin(), robot_scores_.end(), std::max(0, value));
 }
 
+void World::set_items(const std::vector<Item>& items) noexcept {
+    items_ = items;
+}
+
+void World::set_scribbles_and_revision(
+    const std::vector<ScribbleCell>& scribbles,
+    const std::vector<uint64_t>& cell_revision,
+    uint64_t revision
+) noexcept {
+    const size_t cell_count = static_cast<size_t>(std::max(0, width_)) * static_cast<size_t>(std::max(0, height_));
+    if (scribbles.size() == cell_count && cell_revision.size() == cell_count) {
+        scribbles_ = scribbles;
+        scribble_cell_revision_ = cell_revision;
+        scribble_revision_ = revision;
+    }
+}
+
+void World::set_scan_state(int robot_id, bool busy, int remaining_instr, int side) noexcept {
+    if (robot_id < 0) {
+        return;
+    }
+    ensure_scan_state(robot_id);
+    const size_t idx = static_cast<size_t>(robot_id);
+    scan_states_[idx].busy = busy;
+    scan_states_[idx].remaining_instr = remaining_instr;
+    scan_states_[idx].side = side;
+}
+
 const std::vector<ScribbleCell>& World::scribbles() const noexcept {
     return scribbles_;
+}
+
+const std::vector<uint64_t>& World::scribble_cell_revisions() const noexcept {
+    return scribble_cell_revision_;
 }
 
 uint64_t World::scribble_revision() const noexcept {
@@ -359,7 +398,8 @@ bool World::is_score_drop_zone(GridPos p) const noexcept {
 }
 
 void World::append_scan_entry(IRobot& robot, uint8_t& count, uint16_t& ptr, uint8_t id, int dx, int dy, uint8_t param) noexcept {
-    const uint16_t max_ptr = robot.is_tiny() ? 0x1EFC : 0xFFFC;
+    // Scan page: 0xFE00-0xFEFF (count at 0xFE00, entries from 0xFE01). Must not overwrite 0xFFF0-0xFFFF (LV handler, threshold, vectors).
+    const uint16_t max_ptr = robot.is_tiny() ? 0x1EFC : 0xFEFC;
     if (ptr > max_ptr) {
         return;
     }
@@ -403,8 +443,76 @@ void World::run_scan(IRobot& robot, const std::vector<IRobot*>& robots, int side
     robot.write_memory(0xFE00, count);
 }
 
+World::NearestScanResult World::find_nearest_entity_for_scan(
+    GridPos center, int side, uint8_t mask, const std::vector<IRobot*>& robots, int ignore_robot_id
+) const noexcept {
+    NearestScanResult out{};
+    const int clamped_side = std::clamp(side, 1, 16);
+    const int min_off = -(clamped_side / 2);
+    const int max_off = min_off + clamped_side - 1;
+
+    int best_dist = 9999;
+
+    for (int dy = min_off; dy <= max_off; ++dy) {
+        for (int dx = min_off; dx <= max_off; ++dx) {
+            const GridPos p{center.x + dx, center.y + dy};
+            const int manhattan = std::abs(dx) + std::abs(dy);
+            const int dist = std::min(manhattan, 255);
+
+            if (!in_bounds(p)) {
+                if ((mask & (1u << (mmio::EntityWall - 1))) != 0 && dist < best_dist) {
+                    best_dist = dist;
+                    out.id = mmio::EntityWall;
+                    out.param = 1;
+                    out.dist = static_cast<uint8_t>(dist);
+                    out.found = true;
+                }
+                continue;
+            }
+
+            const int rid = robot_id_at(robots, p, ignore_robot_id);
+            if (rid >= 0 && (mask & (1u << (mmio::EntityRobot - 1))) != 0 && dist < best_dist) {
+                best_dist = dist;
+                out.id = mmio::EntityRobot;
+                out.param = static_cast<uint8_t>(rid & 0xFF);
+                out.dist = static_cast<uint8_t>(dist);
+                out.found = true;
+            }
+
+            bool has_item = false;
+            uint8_t item_val = 0;
+            for (const Item& it : items_) {
+                if (!it.carried && it.pos.x == p.x && it.pos.y == p.y) {
+                    has_item = true;
+                    item_val = it.value;
+                    break;
+                }
+            }
+            if (has_item && (mask & (1u << (mmio::EntityItem - 1))) != 0 && dist < best_dist) {
+                best_dist = dist;
+                out.id = mmio::EntityItem;
+                out.param = item_val;
+                out.dist = static_cast<uint8_t>(dist);
+                out.found = true;
+            }
+        }
+    }
+    return out;
+}
+
 size_t World::scribble_index(GridPos p) const noexcept {
     return static_cast<size_t>(p.y) * static_cast<size_t>(std::max(0, width_)) + static_cast<size_t>(p.x);
+}
+
+ScribbleCell World::get_scribble(GridPos p) const noexcept {
+    if (!in_bounds(p)) {
+        return ScribbleCell{};
+    }
+    const size_t idx = scribble_index(p);
+    if (idx >= scribbles_.size()) {
+        return ScribbleCell{};
+    }
+    return scribbles_[idx];
 }
 
 void World::set_scribble(GridPos p, const ScribbleCell& cell) noexcept {
@@ -438,7 +546,7 @@ void World::update(std::vector<IRobot*>& robots, TinyPickupCallback on_tiny_pick
     }
 
     for (IRobot* robot : robots) {
-        if (robot == nullptr) {
+        if (robot == nullptr || robot->id() < 0) {
             continue;
         }
         uint8_t status = 0;
@@ -461,26 +569,10 @@ void World::update(std::vector<IRobot*>& robots, TinyPickupCallback on_tiny_pick
             }
         }
 
-        if (scan.busy) {
-            scan.remaining_instr = std::max(0, scan.remaining_instr - cpu_steps);
-            robot->write_mmio(mmio::reg::kScanRemainLo, static_cast<uint8_t>(scan.remaining_instr & 0xFF));
-            robot->write_mmio(mmio::reg::kScanRemainHi, static_cast<uint8_t>((scan.remaining_instr >> 8) & 0xFF));
-            if (scan.remaining_instr == 0) {
-                run_scan(*robot, robots, scan.side);
-                scan.busy = false;
-                robot->write_mmio(mmio::reg::kScanStatus, mmio::ScanReady);
-                robot->write_mmio(mmio::reg::kScanControl, 0);
-            } else {
-                robot->write_mmio(mmio::reg::kScanStatus, mmio::ScanBusy);
-            }
-            robot->set_status(status);
-            robot->sync_state_to_mmio();
-            continue;
-        }
-
         const RobotCommand cmd = robot->consume_command();
 
-        // FUNCTION command: 0=deploy solar panel, 1=stow solar panel, 2=sleep, 3=wake (always process)
+        // FUNCTION command: 0=deploy solar panel, 1=stow solar panel, 2=sleep, 3=wake
+        // Always process first so IRQ handler can complete even when scan.busy
         if (cmd.function) {
             if (cmd.function_arg == 0) {
                 robot->set_solar_panel_deployed(true);
@@ -494,13 +586,27 @@ void World::update(std::vector<IRobot*>& robots, TinyPickupCallback on_tiny_pick
             robot->clear_command_bits(mmio::CmdFunction);
         }
 
-        // When solar panel deployed, skip move/grab/drop/write
+        // When solar panel deployed, skip move/grab/drop/write/read
         if (robot->is_solar_panel_deployed()) {
             robot->set_status(status);
             robot->sync_state_to_mmio();
+            if (scan.busy) {
+                scan.remaining_instr = std::max(0, scan.remaining_instr - cpu_steps);
+                robot->write_mmio(mmio::reg::kScanRemainLo, static_cast<uint8_t>(scan.remaining_instr & 0xFF));
+                robot->write_mmio(mmio::reg::kScanRemainHi, static_cast<uint8_t>((scan.remaining_instr >> 8) & 0xFF));
+                if (scan.remaining_instr == 0) {
+                    run_scan(*robot, robots, scan.side);
+                    scan.busy = false;
+                    robot->write_mmio(mmio::reg::kScanStatus, mmio::ScanReady);
+                    robot->write_mmio(mmio::reg::kScanControl, 0);
+                } else {
+                    robot->write_mmio(mmio::reg::kScanStatus, mmio::ScanBusy);
+                }
+            }
             continue;
         }
 
+        // Process move/grab/drop before scan.busy so robot can exit wait loops
         if (cmd.move) {
             if (!try_move(*robot, robots, cmd.direction)) {
                 status |= 1u << 0;
@@ -554,7 +660,9 @@ void World::update(std::vector<IRobot*>& robots, TinyPickupCallback on_tiny_pick
                 if (is_score_drop_zone(robot->position())) {
                     const int item_value = std::max(1, static_cast<int>(carried_it->value));
                     items_.erase(carried_it);
-                    const size_t rid = static_cast<size_t>(robot->id());
+                    // For tiny bots, score goes to parent (owner); for main bots, score goes to self
+                    const int score_recipient_id = robot->is_tiny() ? robot->owner_id() : robot->id();
+                    const size_t rid = static_cast<size_t>(score_recipient_id);
                     if (rid >= robot_scores_.size()) {
                         robot_scores_.resize(rid + 1, 0);
                     }
@@ -578,6 +686,29 @@ void World::update(std::vector<IRobot*>& robots, TinyPickupCallback on_tiny_pick
             };
             set_scribble(robot->position(), cell);
             robot->clear_command_bits(mmio::CmdWrite);
+        }
+
+        if (cmd.read) {
+            const ScribbleCell cell = get_scribble(robot->position());
+            robot->write_mmio(mmio::reg::kSysReturn0, cell.ch);
+            robot->write_mmio(mmio::reg::kSysReturn1, cell.r);
+            robot->write_mmio(mmio::reg::kSysReturn2, cell.g);
+            robot->write_mmio(mmio::reg::kSysReturn3, cell.b);
+            robot->clear_command_bits(mmio::CmdRead);
+        }
+
+        if (scan.busy) {
+            scan.remaining_instr = std::max(0, scan.remaining_instr - cpu_steps);
+            robot->write_mmio(mmio::reg::kScanRemainLo, static_cast<uint8_t>(scan.remaining_instr & 0xFF));
+            robot->write_mmio(mmio::reg::kScanRemainHi, static_cast<uint8_t>((scan.remaining_instr >> 8) & 0xFF));
+            if (scan.remaining_instr == 0) {
+                run_scan(*robot, robots, scan.side);
+                scan.busy = false;
+                robot->write_mmio(mmio::reg::kScanStatus, mmio::ScanReady);
+                robot->write_mmio(mmio::reg::kScanControl, 0);
+            } else {
+                robot->write_mmio(mmio::reg::kScanStatus, mmio::ScanBusy);
+            }
         }
 
         robot->set_status(status);

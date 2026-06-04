@@ -19,6 +19,9 @@
           }
         }
       },
-      "terminal.integrated.defaultProfile.windows": "MSYS2 UCRT64 (bash)"
+      "terminal.integrated.defaultProfile.windows": "MSYS2 UCRT64 (bash)",
+      "files.associations": {
+        "robot.h": "c"
+      }
   }
   

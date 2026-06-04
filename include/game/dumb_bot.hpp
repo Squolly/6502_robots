@@ -45,6 +45,8 @@ class DumbBot : public IRobot {
 
     void set_pending_command(RobotCommand cmd, uint8_t wch = 0, uint8_t wr = 0, uint8_t wg = 0, uint8_t wb = 0) noexcept;
 
+    void restore_state(GridPos pos, bool carrying, bool solar_panel_deployed, bool sleeping, uint8_t status) noexcept;
+
   private:
     void sync_state_to_mmio_impl() noexcept;
 

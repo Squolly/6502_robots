@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 #include "cpu/6502.hpp"
@@ -51,6 +52,18 @@ class SimpleBot : public IRobot {
     void write_memory(uint16_t addr, uint8_t value) noexcept override;
     bool is_tiny() const noexcept override { return true; }
     void reset_pc_to_start() noexcept override;
+
+    void restore_state(
+        GridPos pos, bool carrying, uint16_t battery, bool solar_panel_deployed, bool sleeping,
+        uint32_t timer_ms, uint16_t rand_state,
+        const uint8_t* mem, size_t mem_size,
+        uint16_t pc, uint8_t a, uint8_t x, uint8_t y, uint8_t p, uint8_t s
+    ) noexcept;
+
+    uint16_t* debug_pc_ptr() noexcept override { return &cpu_.reg.PC; }
+    uint8_t* debug_s_ptr() noexcept override { return &cpu_.reg.S; }
+    uint8_t* debug_mem_ptr() noexcept override { return bus_.mem.data(); }
+    size_t debug_mem_size() noexcept override { return bus_.mem.size(); }
 
     Bus& bus() noexcept;
     const Bus& bus() const noexcept;
